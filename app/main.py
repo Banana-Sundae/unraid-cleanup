@@ -2,9 +2,7 @@ import asyncio
 import os
 from pathlib import Path
 
-import httpx
-import websockets
-from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -14,7 +12,6 @@ from . import arr, auth, config, fsops, jobs, scanners, tree
 
 app = FastAPI(title="Unraid Cleanup", docs_url=None, redoc_url=None, openapi_url=None)
 STATIC = Path(__file__).parent / "static"
-TTYD = f"127.0.0.1:{os.environ.get('NCDU_PORT', '7681')}"
 
 # Reachable without a session (the login/setup pages and what they need)
 PUBLIC = {"/login", "/setup", "/api/auth/state", "/api/auth/login", "/api/auth/setup",
@@ -131,69 +128,6 @@ async def auth_change(body: PasswordChange):
     return _login_response({"ok": True})  # old sessions are now invalid; renew this one
 
 
-# ---------------------------------------------------------------- ncdu (ttyd) proxy
-# ttyd listens only on 127.0.0.1 inside the container; the only way in is through
-# these routes, which sit behind the login above.
-
-_HOP = {"content-encoding", "content-length", "transfer-encoding", "connection"}
-
-
-@app.get("/ncdu/{path:path}")
-async def ncdu_http(path: str, request: Request):
-    url = f"http://{TTYD}/ncdu/{path}"
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            r = await client.get(url, params=request.query_params)
-    except httpx.HTTPError:
-        return Response("ncdu terminal (ttyd) is not running", status_code=502)
-    headers = {k: v for k, v in r.headers.items() if k.lower() not in _HOP}
-    return Response(r.content, status_code=r.status_code, headers=headers)
-
-
-@app.websocket("/ncdu/ws")
-async def ncdu_ws(ws: WebSocket):
-    if not auth.check_session(ws.cookies.get(auth.COOKIE)):
-        await ws.close(code=4401)
-        return
-    query = ws.url.query
-    try:
-        upstream = await websockets.connect(
-            f"ws://{TTYD}/ncdu/ws" + (f"?{query}" if query else ""),
-            subprotocols=["tty"], max_size=None, ping_interval=None)
-    except Exception:
-        await ws.close(code=1011)
-        return
-    await ws.accept(subprotocol="tty")
-
-    async def client_to_upstream():
-        while True:
-            msg = await ws.receive()
-            if msg["type"] == "websocket.disconnect":
-                break
-            data = msg.get("bytes") if msg.get("bytes") is not None else msg.get("text")
-            if data is not None:
-                await upstream.send(data)
-
-    async def upstream_to_client():
-        async for data in upstream:
-            if isinstance(data, bytes):
-                await ws.send_bytes(data)
-            else:
-                await ws.send_text(data)
-
-    tasks = [asyncio.create_task(client_to_upstream()), asyncio.create_task(upstream_to_client())]
-    try:
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        for t in tasks:
-            t.cancel()
-        await upstream.close()
-        try:
-            await ws.close()
-        except RuntimeError:
-            pass
-
-
 # ---------------------------------------------------------------- settings
 
 def _arr_call(fn):
@@ -244,7 +178,8 @@ def probe_arr(req: ProbeReq):
     return _arr_call(lambda: arr.probe(req.kind, url, key, req.is_4k, config.load()))
 
 
-DATA_ROOT = os.environ.get("NCDU_ROOT", "/data")
+# DATA_ROOT: the folder the app may browse. NCDU_ROOT is the old name, still honoured.
+DATA_ROOT = os.environ.get("DATA_ROOT") or os.environ.get("NCDU_ROOT") or "/data"
 BROWSE_ROOT = os.path.realpath(os.environ.get("BROWSE_ROOT") or DATA_ROOT)
 
 
@@ -270,9 +205,9 @@ def list_dirs(path: str = ""):
 def info():
     cfg = config.load()
     return {
-        "ncdu_root": DATA_ROOT,
+        "data_root": DATA_ROOT,
         "browse_root": BROWSE_ROOT,
-        "ncdu_default_path": cfg["ncdu_default_path"] or DATA_ROOT,
+        "disk_usage_path": cfg["disk_usage_path"] or DATA_ROOT,
         "trash_dir": cfg["trash_dir"],
     }
 
@@ -302,7 +237,7 @@ def start_scan(kind: str, req: ScanReq):
     if kind not in SCANS:
         raise HTTPException(404, "unknown scan")
     if kind == "tree":
-        req.path = _inside_browse_root(req.path or config.load()["ncdu_default_path"] or BROWSE_ROOT)
+        req.path = _inside_browse_root(req.path or config.load()["disk_usage_path"] or BROWSE_ROOT)
         for old in jobs.all_of("tree"):   # one tree in memory at a time
             if isinstance(old.result, dict):
                 old.result.pop("_tree", None)
@@ -541,11 +476,8 @@ class TreeDeleteReq(BaseModel):
     path: str
 
 
-@app.post("/api/tree/delete")
-def tree_delete(req: TreeDeleteReq):
-    job = _tree_job(req.job_id)
-    cfg = config.load()
-    path = os.path.normpath(req.path)
+def _tree_delete_one(job, cfg: dict, path: str) -> dict:
+    path = os.path.normpath(path)
     nodes = job.result["_tree"]
     parent = nodes.get(os.path.dirname(path))
     if path in nodes:
@@ -555,18 +487,44 @@ def tree_delete(req: TreeDeleteReq):
         files = 1
     else:
         raise HTTPException(404, "That item isn't part of this scan")
-    if not fsops.is_within(path, _deletable_roots(cfg)):
+    roots = _deletable_roots(cfg)
+    if not fsops.is_within(path, roots):
         raise HTTPException(403, "Only items inside your library, torrent or trash folders can be deleted here")
     trash = cfg["trash_dir"]
     in_trash = bool(trash) and fsops.is_within(path, [trash])
     try:
         # Items already in the trash folder are deleted for good, not moved into it again.
-        action = fsops.remove_path(path, _deletable_roots(cfg), {**cfg, "trash_dir": ""} if in_trash else cfg)
+        action = fsops.remove_path(path, roots, {**cfg, "trash_dir": ""} if in_trash else cfg)
     except Exception as e:
         raise HTTPException(400, str(e))
     with job.lock:
         tree.remove_from_tree(job.result, path, size, files)
     return {"ok": True, "detail": action, "freed": size}
+
+
+@app.post("/api/tree/delete")
+def tree_delete(req: TreeDeleteReq):
+    return _tree_delete_one(_tree_job(req.job_id), config.load(), req.path)
+
+
+class TreeDeleteManyReq(BaseModel):
+    job_id: str
+    paths: list[str]
+
+
+@app.post("/api/tree/delete-many")
+def tree_delete_many(req: TreeDeleteManyReq):
+    job = _tree_job(req.job_id)
+    cfg = config.load()
+    results, freed = [], 0
+    for p in req.paths:
+        try:
+            r = _tree_delete_one(job, cfg, p)
+            freed += r["freed"]
+            results.append({"path": p, **r})
+        except HTTPException as e:
+            results.append({"path": p, "ok": False, "detail": e.detail, "freed": 0})
+    return {"results": results, "freed": freed}
 
 
 @app.get("/api/arr/counterparts")

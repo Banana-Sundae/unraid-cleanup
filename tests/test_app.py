@@ -206,7 +206,6 @@ def test_first_run_forces_setup(env):
     assert c.get("/").headers["location"] == "/setup"
     assert c.get("/login").headers["location"] == "/setup"
     assert c.get("/api/settings").status_code == 401
-    assert c.get("/ncdu/").status_code == 303
     assert c.get("/setup").status_code == 200
     # weak input rejected
     assert c.post("/api/auth/setup", json={"username": "ab", "password": PASSWORD}).status_code == 400
@@ -734,3 +733,47 @@ def test_4k_profile_detection_by_name():
     assert arr.is_4k_profile(inst, {"id": 5, "name": "UHD Remux"}) is True
     assert arr.is_4k_profile(inst, {"id": 5, "name": "2160p"}) is True
     assert arr.is_4k_profile({"uhd_profile_ids": [5]}, {"id": 5, "name": "Anything"}) is True
+
+
+# ================================================================== ncdu removed; disk usage bulk delete
+def test_no_terminal_routes(client):
+    assert client.get("/ncdu/").status_code == 404
+    assert client.get("/ncdu/ws").status_code == 404
+    import app.main as main
+    assert not any("ncdu" in getattr(r, "path", "") for r in main.app.routes)
+
+
+def test_old_ncdu_setting_is_migrated(client, env):
+    original = config.SETTINGS_FILE.read_text()
+    old = json.loads(original)
+    old.pop("disk_usage_path", None)
+    old["ncdu_default_path"] = env["D"]("media")
+    config.SETTINGS_FILE.write_text(json.dumps(old))
+    try:
+        assert config.load()["disk_usage_path"] == env["D"]("media")
+        assert "ncdu_default_path" not in json.loads(config.SETTINGS_FILE.read_text())
+        assert client.get("/api/info").json()["disk_usage_path"] == env["D"]("media")
+    finally:
+        config.SETTINGS_FILE.write_text(original)
+
+
+def test_disk_usage_delete_many(client, env, monkeypatch):
+    import app.main as main
+    D = env["D"]
+    root = os.path.realpath(D(""))
+    monkeypatch.setattr(main, "BROWSE_ROOT", root)
+    mk(D("torrents/complete/bulk-a.mkv"), 2 * GB, 30)
+    mk(D("torrents/complete/bulk-dir/x.mkv"), 3 * GB, 30)
+    mk(D("other/keep.bin"), GB)
+    j = scan(client, "tree", path=root)
+    before = client.get(f"/api/tree/{j['id']}", params={"path": root}).json()["size"]
+    paths = [os.path.join(root, "torrents/complete/bulk-a.mkv"), os.path.join(root, "torrents/complete/bulk-dir"),
+             os.path.join(root, "other/keep.bin"), os.path.join(root, "torrents/complete/missing.mkv")]
+    r = client.post("/api/tree/delete-many", json={"job_id": j["id"], "paths": paths}).json()
+    ok = {os.path.basename(x["path"]): x["ok"] for x in r["results"]}
+    assert ok == {"bulk-a.mkv": True, "bulk-dir": True, "keep.bin": False, "missing.mkv": False}
+    assert r["freed"] == 5 * GB
+    assert not os.path.exists(D("torrents/complete/bulk-a.mkv")) and not os.path.exists(D("torrents/complete/bulk-dir"))
+    assert os.path.exists(D("other/keep.bin"))
+    after = client.get(f"/api/tree/{j['id']}", params={"path": root}).json()["size"]
+    assert after == before - 5 * GB

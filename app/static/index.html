@@ -15,7 +15,7 @@
     <a href="#/torrents" data-page="torrents"><span class="ico">⬇</span> Old torrents</a>
     <a href="#/dupes" data-page="dupes"><span class="ico">⧉</span> Duplicates</a>
     <a href="#/large" data-page="large"><span class="ico">▤</span> Large shows/movies</a>
-    <a href="#/ncdu" data-page="ncdu"><span class="ico">◔</span> Disk usage</a>
+    <a href="#/disk" data-page="disk"><span class="ico">◔</span> Disk usage</a>
     <a href="#/settings/libraries" data-page="settings" class="group"><span class="ico">⚙</span> Settings</a>
     <div class="subnav">
       <a href="#/settings/libraries" data-page="settings/libraries">Media libraries</a>
@@ -129,39 +129,31 @@
   </section>
 
   <!-- ============ DISK USAGE ============ -->
-  <section id="page-ncdu" class="page">
+  <section id="page-disk" class="page">
     <div class="toolbar">
-      <label>Folder <input type="text" id="n-path" style="width:26em"></label>
-      <button id="n-browse">Browse…</button>
-      <div class="segmented" role="tablist">
-        <button id="n-mode-tree" class="active" type="button">Browser</button>
-        <button id="n-mode-term" type="button">Terminal (ncdu)</button>
-      </div>
+      <label>Folder <input type="text" id="du-path" style="width:26em"></label>
+      <button id="du-browse">Browse…</button>
+      <button class="primary" id="u-scan">Scan sizes</button>
+      <span class="status" id="u-status"></span>
     </div>
-
-    <div id="n-tree-view">
-      <div class="toolbar">
-        <button class="primary" id="u-scan">Scan sizes</button>
-        <span class="status" id="u-status"></span>
-      </div>
-      <p class="hint">Scans the folder once, then lets you click through it sorted by size, like ncdu.
-        Hardlinked files are counted once. You can delete items inside your library, torrent and trash folders
-        (deleting inside the trash folder is permanent).</p>
-      <div id="u-summary" class="summary"></div>
-      <nav id="u-crumbs" class="crumbs"></nav>
-      <div id="u-results"></div>
+    <p class="hint">Scans the folder once, then lets you click through it. Click a column header to sort, or its
+      <b>▾</b> for sort and filter options. Hardlinked files are counted once. Items inside your library, torrent and
+      trash folders can be selected and deleted.</p>
+    <div id="u-summary" class="summary"></div>
+    <nav id="u-crumbs" class="crumbs"></nav>
+    <div class="toolbar" id="u-tools" hidden>
+      <input type="search" id="u-search" placeholder="Search names in this folder…" style="width:22em" autocomplete="off">
+      <span id="u-chips"></span>
     </div>
-
-    <div id="n-term-view" hidden>
-      <div class="toolbar">
-        <button class="primary" id="n-open">Open ncdu</button>
-        <a id="n-popout" target="_blank" rel="noopener">pop out ↗</a>
-      </div>
-      <p class="hint">Real ncdu in your browser. Arrow keys to navigate, <kbd>d</kbd> delete,
-        <kbd>s</kbd>/<kbd>n</kbd> sort by size/name, <kbd>i</kbd> info, <kbd>?</kbd> help, <kbd>q</kbd> quit.
-        Deletes here are immediate and bypass the trash folder.</p>
-      <iframe id="n-frame" title="ncdu"></iframe>
+    <div id="u-results"></div>
+    <div class="actionbar" id="u-actions" hidden>
+      <button id="u-selall">Select all shown</button>
+      <button id="u-selnone">Select none</button>
+      <span class="grow"></span>
+      <span id="u-selinfo"></span>
+      <button class="danger" id="u-delete">Delete selected…</button>
     </div>
+    <div id="u-menu" class="colmenu" hidden></div>
   </section>
 
   <!-- ============ SETTINGS: LIBRARIES ============ -->
@@ -226,7 +218,6 @@
         <small>Keep it on the same share as your media so moves are instant. Files go into a dated
           subfolder; empty it yourself when you're happy. It can't be inside a library or the torrent folder.</small>
       </div>
-      <p class="hint">Deletes made inside ncdu are always permanent.</p>
     </div>
     <div class="card">
       <h3>Large shows/movies</h3>
@@ -242,10 +233,10 @@
     <div class="card">
       <h3>Disk usage</h3>
       <div class="field">
-        <label for="f-ncdu">Open ncdu in</label>
+        <label for="f-du">Start scans in</label>
         <div class="with-button">
-          <input type="text" id="f-ncdu" data-bind="ncdu_default_path">
-          <button class="browse" data-target="f-ncdu">Browse…</button>
+          <input type="text" id="f-du" data-bind="disk_usage_path">
+          <button class="browse" data-target="f-du">Browse…</button>
         </div>
       </div>
     </div>

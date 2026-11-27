@@ -34,8 +34,8 @@ DEFAULTS = {
     # --- Deletion behaviour ---
     "trash_dir": "",
 
-    # --- Disk usage (ncdu) ---
-    "ncdu_default_path": "",     # empty = the top of the data folder
+    # --- Disk usage browser ---
+    "disk_usage_path": "",       # empty = the top of the data folder
 
     # --- *arr integrations ---
     # Each: {"id", "name", "url", "api_key", "public_url", "is_4k", "path_mappings": [{"local", "remote"}]}
@@ -71,6 +71,10 @@ def _migrate(stored: dict) -> bool:
         old = stored.pop("torrent_dir")
         if "torrent_dirs" not in stored:
             stored["torrent_dirs"] = [old] if old else []
+        changed = True
+    if "ncdu_default_path" in stored:
+        old = stored.pop("ncdu_default_path")
+        stored.setdefault("disk_usage_path", old or "")
         changed = True
     return changed
 
@@ -164,7 +168,7 @@ def _normalise(cfg: dict) -> None:
                     seen.add(p)
                     out.append(p)
             cfg[key] = out
-    for key in ("trash_dir", "ncdu_default_path"):
+    for key in ("trash_dir", "disk_usage_path"):
         cfg[key] = _clean_path(cfg[key])
     if isinstance(cfg["video_extensions"], list):
         exts = []

@@ -57,6 +57,7 @@ function confirmDialog(title, html, okLabel = "Confirm", danger = true) {
   $("#dlg-title").textContent = title;
   $("#dlg-body").innerHTML = html;
   const ok = $("#dlg-ok");
+  ok.disabled = false;
   ok.textContent = okLabel;
   ok.className = danger ? "danger" : "primary";
   dlg.showModal();
@@ -82,7 +83,7 @@ async function deleteFromJob(job, ids, statusEl, extra = {}) {
 // ---------------------------------------------------------------- routing
 let INFO = {}, SETTINGS = {};
 const PAGE_TITLES = {
-  torrents: "Old torrents", dupes: "Duplicates", large: "Large shows/movies", ncdu: "Disk usage",
+  torrents: "Old torrents", dupes: "Duplicates", large: "Large shows/movies", disk: "Disk usage",
   "settings/libraries": "Settings › Media libraries", "settings/torrents": "Settings › Torrents",
   "settings/cleanup": "Settings › Cleanup rules", "settings/connections": "Settings › Connections",
   "settings/security": "Settings › Security", "settings/advanced": "Settings › Advanced",
@@ -93,6 +94,7 @@ let currentPage = null;
 function route() {
   let page = location.hash.replace(/^#\/?/, "") || "torrents";
   if (page === "settings") page = "settings/libraries";
+  if (page === "ncdu") page = "disk";
   if (!PAGE_TITLES[page]) page = "torrents";
   // Leaving the editable settings pages with unsaved edits?
   if (currentPage && DRAFT_PAGES.includes(currentPage) && !DRAFT_PAGES.includes(page) &&
@@ -398,7 +400,7 @@ function managedCell(v) {
 
 function versionActions(v) {
   return (v.arr && !v.removed ? `<button class="danger small-btn l-del" data-v="${v.id}">Delete in ${ARR_LABEL[v.arr.kind]}…</button> ` : "") +
-    `<button class="small-btn l-ncdu" data-path="${esc(v.path)}" title="See what's taking the space in this folder">Explore</button>`;
+    `<button class="small-btn l-explore" data-path="${esc(v.path)}" title="See what's taking the space in this folder">Explore</button>`;
 }
 
 function seasonRows(v, parentKey, indent, forceHidden = false) {
@@ -489,7 +491,7 @@ function renderLarge() {
   $$(".l-del").forEach((b) => b.addEventListener("click", () => arrDelete(byV[b.dataset.v])));
   $$(".l-delall").forEach((b) => b.addEventListener("click", () => arrDeleteAll(items.find((g) => g.id === b.dataset.g))));
   $$(".l-sdel").forEach((b) => b.addEventListener("click", () => sonarrDeleteSeason(byV[b.dataset.v], Number(b.dataset.season))));
-  $$(".l-ncdu").forEach((b) => b.addEventListener("click", () => window.exploreFolder(b.dataset.path)));
+  $$(".l-explore").forEach((b) => b.addEventListener("click", () => window.exploreFolder(b.dataset.path)));
 }
 
 async function arrDelete(it) {
@@ -618,36 +620,25 @@ async function sonarrDeleteSeason(it, season) {
 }
 
 // ================================================================= DISK USAGE
-function ncduUrl(path) {
-  return path ? `/ncdu/?arg=${encodeURIComponent(path)}` : "/ncdu/";
-}
-$("#n-open").addEventListener("click", () => {
-  const url = ncduUrl($("#n-path").value.trim());
-  $("#n-frame").src = url;
-  $("#n-popout").href = url;
-});
-
-function setDuMode(mode) {
-  const term = mode === "term";
-  $("#n-mode-term").classList.toggle("active", term);
-  $("#n-mode-tree").classList.toggle("active", !term);
-  $("#n-term-view").hidden = !term;
-  $("#n-tree-view").hidden = term;
-  localStorage.setItem("uc.duMode", mode);
-}
-$("#n-mode-tree").addEventListener("click", () => setDuMode("tree"));
-$("#n-mode-term").addEventListener("click", () => setDuMode("term"));
-setDuMode(localStorage.getItem("uc.duMode") || "tree");
-
-let uJob = null, uPath = null;
+let uJob = null, uPath = null, uData = null;
+const uSel = new Set();                       // selected paths (always a subset of the shown rows)
+const uSort = { key: "size", dir: "desc" };
+const uFilt = { sizeMin: null, sizeMax: null, pctMin: null, pctMax: null, filesMin: null, filesMax: null, dirs: true, files: true };
+const UNITS = { MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 };
+const DU_COLS = {
+  size: { label: "Size", num: true },
+  pct: { label: "%", num: true },
+  name: { label: "Name" },
+  files: { label: "Files", num: true },
+};
 
 async function duScan(path) {
-  if (path) $("#n-path").value = path;
-  const job = await runScan("tree", { path: $("#n-path").value.trim() }, $("#u-status"), $("#u-scan"));
-  if (job) { uJob = job; $("#n-path").value = job.result.root; await duShow(job.result.root); }
+  if (path) $("#du-path").value = path;
+  const job = await runScan("tree", { path: $("#du-path").value.trim() }, $("#u-status"), $("#u-scan"));
+  if (job) { uJob = job; $("#du-path").value = job.result.root; await duShow(job.result.root); }
 }
 $("#u-scan").addEventListener("click", () => duScan());
-window.exploreFolder = (path) => { location.hash = "#/ncdu"; setDuMode("tree"); duScan(path); };
+window.exploreFolder = (path) => { location.hash = "#/disk"; duScan(path); };
 
 function ago(ts) {
   const m = Math.round((Date.now() / 1000 - ts) / 60);
@@ -658,60 +649,222 @@ async function duShow(path) {
   let d;
   try { d = await api(`/api/tree/${uJob.id}?path=${encodeURIComponent(path)}`); }
   catch (e) { setStatus($("#u-status"), e.message, true); return; }
+  if (d.path !== uPath) uSel.clear();
   uPath = d.path;
+  uData = d;
+  d.entries.forEach((e) => { e.pct = d.size ? (e.size / d.size) * 100 : 0; e.nfiles = e.type === "dir" ? e.files : 1; });
   const r = uJob.result;
   $("#u-summary").innerHTML = stat("scanned folder", fmt(r.size)) + stat("files", r.files.toLocaleString()) +
     stat("folders", r.dirs.toLocaleString()) + stat("scanned", `${ago(d.scanned_at)} · ${r.seconds}s`);
-  // breadcrumbs from the scan root down
   const rel = d.path === d.root ? [] : d.path.slice(d.root.length + 1).split("/");
   const crumbs = [{ name: d.root, path: d.root }];
   rel.forEach((part, i) => crumbs.push({ name: part, path: `${d.root}/${rel.slice(0, i + 1).join("/")}` }));
   $("#u-crumbs").innerHTML = crumbs.map((c, i) => i === crumbs.length - 1
     ? `<span>${esc(c.name)}</span>` : `<a href="#" data-path="${esc(c.path)}">${esc(c.name)}</a>`).join(" / ");
   $$("#u-crumbs a").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); duShow(a.dataset.path); }));
+  $("#u-tools").hidden = false;
+  duRender();
+}
 
-  const max = d.entries.length ? d.entries[0].size || 1 : 1;
-  const rows = d.entries.map((e) => {
-    const pct = d.size ? (e.size / d.size) * 100 : 0;
+function duFilterActive() {
+  const f = uFilt;
+  return [f.sizeMin, f.sizeMax, f.pctMin, f.pctMax, f.filesMin, f.filesMax].some((x) => x != null) || !f.dirs || !f.files;
+}
+
+function duVisible() {
+  const q = $("#u-search").value.trim().toLowerCase();
+  const f = uFilt;
+  const rows = uData.entries.filter((e) =>
+    (!q || e.name.toLowerCase().includes(q)) &&
+    (e.type === "dir" ? f.dirs : f.files) &&
+    (f.sizeMin == null || e.size >= f.sizeMin) && (f.sizeMax == null || e.size <= f.sizeMax) &&
+    (f.pctMin == null || e.pct >= f.pctMin) && (f.pctMax == null || e.pct <= f.pctMax) &&
+    (f.filesMin == null || e.nfiles >= f.filesMin) && (f.filesMax == null || e.nfiles <= f.filesMax));
+  const k = uSort.key, dir = uSort.dir === "asc" ? 1 : -1;
+  const val = (e) => (k === "name" ? e.name.toLowerCase() : k === "files" ? e.nfiles : k === "pct" ? e.pct : e.size);
+  rows.sort((a, b) => (val(a) < val(b) ? -1 : val(a) > val(b) ? 1 : 0) * dir || a.name.localeCompare(b.name));
+  return rows;
+}
+
+function duChips() {
+  const f = uFilt, chips = [];
+  const range = (lo, hi, show) => lo != null && hi != null ? `${show(lo)}–${show(hi)}` : lo != null ? `≥ ${show(lo)}` : `≤ ${show(hi)}`;
+  if (f.sizeMin != null || f.sizeMax != null) chips.push(["size", `Size ${range(f.sizeMin, f.sizeMax, fmt)}`]);
+  if (f.pctMin != null || f.pctMax != null) chips.push(["pct", `% ${range(f.pctMin, f.pctMax, (x) => x + "%")}`]);
+  if (f.filesMin != null || f.filesMax != null) chips.push(["files", `Files ${range(f.filesMin, f.filesMax, (x) => x.toLocaleString())}`]);
+  if (!f.dirs || !f.files) chips.push(["name", f.dirs ? "Folders only" : f.files ? "Files only" : "Nothing (folders and files both hidden)"]);
+  $("#u-chips").innerHTML = chips.map(([k, t]) => `<span class="chip">${esc(t)}<button data-k="${k}" title="Remove filter">✕</button></span>`).join("") +
+    (chips.length ? ` <button class="link" id="u-clear">Clear all filters</button>` : "");
+  $$("#u-chips .chip button").forEach((b) => b.addEventListener("click", () => { duClearFilter(b.dataset.k); duRender(); }));
+  if ($("#u-clear")) $("#u-clear").addEventListener("click", () => { ["size", "pct", "files", "name"].forEach(duClearFilter); $("#u-search").value = ""; duRender(); });
+}
+function duClearFilter(k) {
+  if (k === "size") uFilt.sizeMin = uFilt.sizeMax = null;
+  if (k === "pct") uFilt.pctMin = uFilt.pctMax = null;
+  if (k === "files") uFilt.filesMin = uFilt.filesMax = null;
+  if (k === "name") uFilt.dirs = uFilt.files = true;
+}
+
+function duRender() {
+  if (!uData) return;
+  const d = uData;
+  const rows = duVisible();
+  const shown = new Set(rows.map((e) => e.path));
+  [...uSel].forEach((p) => { if (!shown.has(p)) uSel.delete(p); });   // never act on hidden rows
+  const max = Math.max(1, ...d.entries.map((e) => e.size));
+  const head = (k) => {
+    const c = DU_COLS[k], on = uSort.key === k;
+    const filtered = (k === "size" && (uFilt.sizeMin != null || uFilt.sizeMax != null)) || (k === "pct" && (uFilt.pctMin != null || uFilt.pctMax != null)) ||
+      (k === "files" && (uFilt.filesMin != null || uFilt.filesMax != null)) || (k === "name" && (!uFilt.dirs || !uFilt.files));
+    return `<th class="${c.num ? "num " : ""}sortable${on ? " sorted" : ""}${filtered ? " filtered" : ""}" data-k="${k}">
+      <span class="th-wrap"><button class="th-sort" data-k="${k}" title="Sort by ${c.label}">${c.label}${on ? (uSort.dir === "asc" ? " ▲" : " ▼") : ""}</button><button class="th-menu" data-k="${k}" title="Sort and filter">▾</button></span></th>`;
+  };
+  const deletable = rows.filter((e) => e.deletable);
+  const allSel = deletable.length > 0 && deletable.every((e) => uSel.has(e.path));
+  const body = rows.map((e) => {
     const icon = e.type === "dir" ? "📁" : "📄";
     const name = e.type === "dir"
       ? `<a href="#" class="u-open" data-path="${esc(e.path)}">${esc(e.name)}</a>${e.error ? ` <span class="badge bad" title="Couldn't read this folder">unreadable</span>` : ""}`
       : `${esc(e.name)}${e.hardlinked ? ` <span class="badge link" title="Hardlinked — counted once">hardlinked</span>` : ""}`;
-    return `<tr>
+    return `<tr class="${uSel.has(e.path) ? "selected" : ""}">
+      <td>${e.deletable ? `<input type="checkbox" class="u-sel" data-path="${esc(e.path)}" ${uSel.has(e.path) ? "checked" : ""}>`
+        : `<span class="muted small" title="Outside your library, torrent and trash folders">—</span>`}</td>
       <td class="num">${fmt(e.size)}</td>
       <td class="bar-cell"><div class="bar"><span style="width:${Math.max(0.5, (e.size / max) * 100).toFixed(1)}%"></span></div></td>
-      <td class="num muted">${pct.toFixed(1)}%</td>
+      <td class="num muted">${e.pct.toFixed(1)}%</td>
       <td class="name">${icon} ${name}</td>
-      <td class="num muted">${e.type === "dir" ? e.files.toLocaleString() : ""}</td>
-      <td class="nowrap">${e.deletable ? `<button class="icon-btn u-del" data-path="${esc(e.path)}" data-size="${e.size}" title="Delete">🗑</button>` : ""}</td>
-    </tr>`;
+      <td class="num muted">${e.type === "dir" ? e.files.toLocaleString() : ""}</td></tr>`;
   }).join("");
-  $("#u-results").innerHTML = `<table class="sticky-head du"><thead><tr><th class="num">Size</th><th></th><th class="num">%</th>
-      <th>Name</th><th class="num">Files</th><th></th></tr></thead><tbody>
-    ${d.parent ? `<tr><td></td><td></td><td></td><td class="name"><a href="#" class="u-open" data-path="${esc(d.parent)}">⬑ ..</a></td><td></td><td></td></tr>` : ""}
-    ${rows || `<tr><td colspan="6" class="muted">Empty folder.</td></tr>`}</tbody></table>
-    ${d.truncated ? `<p class="muted small">${d.truncated} smaller items not shown.</p>` : ""}
-    ${d.files_not_listed > 0 ? `<p class="muted small">${d.files_not_listed.toLocaleString()} smaller files in this folder aren't listed individually (they're included in the totals).</p>` : ""}`;
+  const filtersOn = duFilterActive() || $("#u-search").value.trim();
+  $("#u-results").innerHTML = `<table class="sticky-head du"><thead><tr>
+      <th style="width:32px"><input type="checkbox" id="u-all" title="Select all shown" ${allSel ? "checked" : ""} ${deletable.length ? "" : "disabled"}></th>
+      ${head("size")}<th></th>${head("pct")}${head("name")}${head("files")}</tr></thead><tbody>
+    ${d.parent ? `<tr><td></td><td></td><td></td><td></td><td class="name"><a href="#" class="u-open" data-path="${esc(d.parent)}">⬑ ..</a></td><td></td></tr>` : ""}
+    ${body || `<tr><td colspan="6" class="muted">${d.entries.length ? "Nothing matches the search/filters." : "Empty folder."}</td></tr>`}</tbody></table>
+    <p class="muted small">${filtersOn ? `Showing ${rows.length} of ${d.entries.length}.` : ""}
+      ${d.truncated ? `${d.truncated} smaller items not listed.` : ""}
+      ${d.files_not_listed > 0 ? `${d.files_not_listed.toLocaleString()} smaller files in this folder aren't listed individually (they're in the totals).` : ""}</p>`;
   $$(".u-open").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); duShow(a.dataset.path); }));
-  $$(".u-del").forEach((b) => b.addEventListener("click", () => duDelete(b.dataset.path, Number(b.dataset.size))));
+  $$(".u-sel").forEach((c) => c.addEventListener("change", () => {
+    if (c.checked) uSel.add(c.dataset.path); else uSel.delete(c.dataset.path);
+    duRender();
+  }));
+  $("#u-all").addEventListener("change", (e) => { duSetAll(e.target.checked); });
+  if ($("#u-all")) $("#u-all").indeterminate = !allSel && deletable.some((e) => uSel.has(e.path));
+  $$(".th-sort").forEach((b) => b.addEventListener("click", () => {
+    const k = b.dataset.k;
+    if (uSort.key === k) uSort.dir = uSort.dir === "asc" ? "desc" : "asc";
+    else { uSort.key = k; uSort.dir = k === "name" ? "asc" : "desc"; }
+    duRender();
+  }));
+  $$(".th-menu").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); duMenu(b.dataset.k, b); }));
+  duChips();
+  const sel = d.entries.filter((e) => uSel.has(e.path));
+  $("#u-actions").hidden = !d.entries.some((e) => e.deletable);
+  $("#u-selinfo").textContent = `${sel.length} selected · ${fmt(sel.reduce((a, e) => a + e.size, 0))}`;
+  $("#u-delete").disabled = !sel.length;
 }
 
-async function duDelete(path, size) {
-  const inTrash = INFO.trash_dir && (path === INFO.trash_dir || path.startsWith(INFO.trash_dir.replace(/\/$/, "") + "/"));
-  const ok = await confirmDialog(`Delete ${baseName(path)}?`,
-    `<p><code>${esc(path)}</code> — ${fmt(size)}</p>
-     <p>${inTrash ? "<b>It's in the trash folder, so this deletes it permanently.</b>"
-       : INFO.trash_dir ? `It will be moved to <code>${esc(INFO.trash_dir)}</code>.` : "<b>This permanently deletes it.</b>"}</p>
-     <p class="muted small">If Sonarr or Radarr manages this, deleting it from Large shows/movies keeps them in sync instead.</p>`, "Delete");
-  if (!ok) return;
+function duSetAll(on) {
+  duVisible().filter((e) => e.deletable).forEach((e) => (on ? uSel.add(e.path) : uSel.delete(e.path)));
+  duRender();
+}
+$("#u-selall").addEventListener("click", () => duSetAll(true));
+$("#u-selnone").addEventListener("click", () => { uSel.clear(); duRender(); });
+$("#u-search").addEventListener("input", () => duRender());
+
+// ---------- column menu: sort ascending/descending + that column's filter
+function unitPick(bytes) { return bytes == null ? ["", "GB"] : bytes >= UNITS.TB ? [+(bytes / UNITS.TB).toFixed(3), "TB"] : bytes >= UNITS.GB ? [+(bytes / UNITS.GB).toFixed(3), "GB"] : [+(bytes / UNITS.MB).toFixed(1), "MB"]; }
+function duMenu(k, anchor) {
+  const m = $("#u-menu");
+  if (!m.hidden && m.dataset.k === k) { m.hidden = true; return; }
+  const asc = k === "name" ? "A → Z" : k === "size" ? "Smallest first" : k === "files" ? "Fewest first" : "Lowest first";
+  const desc = k === "name" ? "Z → A" : k === "size" ? "Largest first" : k === "files" ? "Most first" : "Highest first";
+  let filter = "";
+  if (k === "size") {
+    const [lo, lu] = unitPick(uFilt.sizeMin), [hi, hu] = unitPick(uFilt.sizeMax);
+    const units = (sel) => Object.keys(UNITS).map((u) => `<option ${u === sel ? "selected" : ""}>${u}</option>`).join("");
+    filter = `<div class="m-row"><label>At least</label><input type="number" min="0" step="any" id="m-lo" value="${lo}"><select id="m-lou">${units(lu)}</select></div>
+      <div class="m-row"><label>At most</label><input type="number" min="0" step="any" id="m-hi" value="${hi}"><select id="m-hiu">${units(hu)}</select></div>`;
+  } else if (k === "pct" || k === "files") {
+    const lo = k === "pct" ? uFilt.pctMin : uFilt.filesMin, hi = k === "pct" ? uFilt.pctMax : uFilt.filesMax;
+    const unit = k === "pct" ? "%" : "files";
+    filter = `<div class="m-row"><label>At least</label><input type="number" min="0" step="any" id="m-lo" value="${lo ?? ""}"><span class="muted">${unit}</span></div>
+      <div class="m-row"><label>At most</label><input type="number" min="0" step="any" id="m-hi" value="${hi ?? ""}"><span class="muted">${unit}</span></div>
+      ${k === "files" ? `<div class="muted small">A file counts as 1.</div>` : ""}`;
+  } else {
+    filter = `<label class="m-check"><input type="checkbox" id="m-dirs" ${uFilt.dirs ? "checked" : ""}> Folders</label>
+      <label class="m-check"><input type="checkbox" id="m-files" ${uFilt.files ? "checked" : ""}> Files</label>
+      <div class="muted small">Search names with the box above the table.</div>`;
+  }
+  m.innerHTML = `<button class="m-item" data-dir="asc">${uSort.key === k && uSort.dir === "asc" ? "✓ " : ""}Sort ${asc}</button>
+    <button class="m-item" data-dir="desc">${uSort.key === k && uSort.dir === "desc" ? "✓ " : ""}Sort ${desc}</button>
+    <div class="m-sep"></div><div class="m-title">Filter ${DU_COLS[k].label}</div>${filter}
+    <div class="m-actions"><button class="small-btn" id="m-clear">Clear</button><button class="primary small-btn" id="m-apply">Apply</button></div>`;
+  m.dataset.k = k;
+  m.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  m.style.top = `${r.bottom + window.scrollY + 4}px`;
+  m.style.left = `${Math.max(8, Math.min(r.left + window.scrollX - 120, window.innerWidth - 300))}px`;
+  $$(".m-item", m).forEach((b) => b.addEventListener("click", () => { uSort.key = k; uSort.dir = b.dataset.dir; m.hidden = true; duRender(); }));
+  const num = (id) => { const v = $(id, m) && $(id, m).value.trim(); return v === "" || v == null ? null : Number(v); };
+  $("#m-apply", m).addEventListener("click", () => {
+    if (k === "size") {
+      const lo = num("#m-lo"), hi = num("#m-hi");
+      uFilt.sizeMin = lo == null ? null : lo * UNITS[$("#m-lou", m).value];
+      uFilt.sizeMax = hi == null ? null : hi * UNITS[$("#m-hiu", m).value];
+    } else if (k === "pct") { uFilt.pctMin = num("#m-lo"); uFilt.pctMax = num("#m-hi"); }
+    else if (k === "files") { uFilt.filesMin = num("#m-lo"); uFilt.filesMax = num("#m-hi"); }
+    else { uFilt.dirs = $("#m-dirs", m).checked; uFilt.files = $("#m-files", m).checked; }
+    m.hidden = true; duRender();
+  });
+  $("#m-clear", m).addEventListener("click", () => { duClearFilter(k); m.hidden = true; duRender(); });
+  m.onkeydown = (e) => { if (e.key === "Enter") $("#m-apply", m).click(); if (e.key === "Escape") m.hidden = true; };
+}
+document.addEventListener("click", (e) => {
+  const m = $("#u-menu");
+  if (!m.hidden && !m.contains(e.target) && !e.target.closest(".th-menu")) m.hidden = true;
+});
+
+// ---------- delete: exact list, sizes, and an explicit "this is permanent" confirmation
+$("#u-delete").addEventListener("click", async () => {
+  const items = uData.entries.filter((e) => uSel.has(e.path));
+  if (!items.length) return;
+  const trash = (INFO.trash_dir || "").replace(/\/$/, "");
+  const inTrash = (p) => trash && (p === trash || p.startsWith(trash + "/"));
+  const permanent = items.filter((e) => !trash || inTrash(e.path));
+  const moved = items.filter((e) => trash && !inTrash(e.path));
+  const total = items.reduce((a, e) => a + e.size, 0);
+  const list = `<table class="confirm-list"><thead><tr><th>Item</th><th class="num">Size</th><th>What happens</th></tr></thead><tbody>
+    ${items.map((e) => `<tr><td class="name">${e.type === "dir" ? "📁" : "📄"} <code>${esc(e.path)}</code>${e.type === "dir" ? ` <span class="muted small">(${e.files.toLocaleString()} files)</span>` : ""}</td>
+      <td class="num">${fmt(e.size)}</td><td>${permanent.includes(e) ? `<b class="err-text">Permanently deleted</b>` : "Moved to trash"}</td></tr>`).join("")}
+    </tbody><tfoot><tr><td><b>${items.length} item${items.length === 1 ? "" : "s"}</b></td><td class="num"><b>${fmt(total)}</b></td><td></td></tr></tfoot></table>`;
+  const promise = confirmDialog(`Delete ${items.length} item${items.length === 1 ? "" : "s"} (${fmt(total)})?`,
+    `${list}
+     ${moved.length ? `<p>${moved.length} item${moved.length === 1 ? "" : "s"} will be moved to <code>${esc(trash)}</code>, where you can still recover them.</p>` : ""}
+     ${permanent.length ? `<div class="warn"><b>${permanent.length} item${permanent.length === 1 ? "" : "s"} (${fmt(permanent.reduce((a, e) => a + e.size, 0))}) will be permanently deleted.</b>
+       This can't be undone.${!trash ? " Turn on the trash folder in Settings › Cleanup rules to move files instead." : ""}</div>
+       <label><input type="checkbox" id="o-perm"> I understand ${permanent.length === 1 ? "this item" : `these ${permanent.length} items`} will be permanently deleted and can't be recovered</label>` : ""}
+     <p class="muted small">If Sonarr or Radarr manages any of these, Large shows/movies keeps them in sync instead.</p>`,
+    permanent.length ? "Delete permanently" : "Move to trash");
+  if (permanent.length) {
+    const ok = $("#dlg-ok");
+    ok.disabled = true;
+    $("#o-perm").addEventListener("change", (e) => (ok.disabled = !e.target.checked));
+  }
+  const body = await promise;
+  if (!body) return;
   try {
-    const r = await api("/api/tree/delete", { method: "POST", body: { job_id: uJob.id, path } });
+    const r = await api("/api/tree/delete-many", { method: "POST", body: { job_id: uJob.id, paths: items.map((e) => e.path) } });
+    const failed = r.results.filter((x) => !x.ok);
     const j = await api(`/api/jobs/${uJob.id}`);
     uJob.result = j.result;
-    setStatus($("#u-status"), `${r.detail.startsWith("moved") ? "Moved to trash" : "Deleted"}: ${baseName(path)} (${fmt(r.freed)})`);
+    uSel.clear();
+    setStatus($("#u-status"), `Removed ${r.results.length - failed.length} of ${items.length} (${fmt(r.freed)})` +
+      (failed.length ? ` — failed: ${failed.map((x) => `${baseName(x.path)}: ${x.detail}`).join("; ")}` : ""), failed.length > 0);
   } catch (e) { setStatus($("#u-status"), e.message, true); }
   duShow(uPath);
-}
+});
 
 // ================================================================= SETTINGS (shared)
 async function loadSettings() {
@@ -721,9 +874,9 @@ async function loadSettings() {
   renderTorrentFolders();
   if (window.settingsLoaded) window.settingsLoaded(SETTINGS);
 }
-$("#n-browse").addEventListener("click", async () => {
-  const p = await window.pickFolder($("#n-path").value);
-  if (p) $("#n-path").value = p;
+$("#du-browse").addEventListener("click", async () => {
+  const p = await window.pickFolder($("#du-path").value);
+  if (p) $("#du-path").value = p;
 });
 
 // ================================================================= LOGIN
@@ -749,8 +902,7 @@ async function loadInfo() {
   const me = await api("/api/auth/state");
   $("#whoami").textContent = me.user || "";
   if (!$("#pw-user").value) $("#pw-user").value = me.user || "";
-  $("#n-path").value = INFO.ncdu_default_path;
-  $("#n-popout").href = ncduUrl($("#n-path").value);
+  if (!uJob) $("#du-path").value = INFO.disk_usage_path;
   const b = $("#trash-banner");
   b.hidden = false;
   b.innerHTML = INFO.trash_dir ? `🗑 Deletes move files to <code>${esc(INFO.trash_dir)}</code>`
@@ -769,7 +921,7 @@ async function restore() {
     if (j && j.status === "done" && (!dJob || j.started > dJob.started)) dJob = j;
   }
   const tj = await api("/api/jobs/latest/tree").catch(() => null);
-  if (tj && tj.status === "done") { uJob = tj; $("#n-path").value = tj.result.root; duShow(tj.result.root); }
+  if (tj && tj.status === "done") { uJob = tj; $("#du-path").value = tj.result.root; duShow(tj.result.root); }
   if (dJob) { $("#d-media").value = dJob.kind; $("#d-cross").checked = !!dJob.params.cross_library; renderDupes(); }
 }
 

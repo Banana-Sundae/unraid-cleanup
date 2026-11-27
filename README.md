@@ -7,7 +7,7 @@ A small web app, protected by a login, for freeing space on an Unraid server.
 | **Old torrents** | Lists items in your torrent folders (e.g. a downloads folder and a cross-seed folder) whose *newest* file is older than N days (default 14), biggest first | You pick, it confirms, then deletes (or moves to trash) |
 | **Duplicates** | TV: the same `SxxEyy` twice in one show. Movies: more than one video file in one movie folder. Optional HD↔4K cross-library mode | You pick, it confirms, then deletes (or moves to trash) |
 | **Large shows/movies** | The biggest shows and movies across all libraries (default over 50 GB), with HD and 4K versions grouped into one expandable row. Each version is matched to the Sonarr or Radarr instance that manages it, 4K instances included | **Only through Sonarr/Radarr**: delete a series or movie, or one season's files (unmonitoring it). Search box to filter by name. When deleting, if the same show/movie is also in another instance (e.g. a synced 4K one), you're offered an optional checkbox to delete it there too. When deleting a 4K version, the copy that stays can be switched from its 4K profile (e.g. Ultra-HD) to a 1080p one: pick the profile per instance in **Settings → Connections**, and confirm or change it in the delete dialog. **Explore** opens any folder in the disk usage browser |
-| **Disk usage** | A built-in, ncdu-style browser: scan a folder once, then click through folders sorted by size with % bars. The real `ncdu` terminal is still there as a second view | Delete button on items inside your library, torrent and trash folders (deleting inside the trash is permanent); ncdu's own `d` key in the terminal |
+| **Disk usage** | A built-in browser: scan a folder once, then click through it. Sort by any column, filter by size / % / file count / folders vs files, and search names | Select items (select-all covers only what's shown) and delete them after a confirmation that lists every path and size; anything not going to the trash needs an explicit "permanently deleted" tick |
 
 Nothing is deleted without a confirm dialog. Every deletion is written to `/config/deletions.log`.
 
@@ -56,7 +56,7 @@ Then follow Option A, but set **Repository** to `unraid-cleanup`.
 * After 5 failed logins from one IP within 5 minutes, that IP must wait.
 * **Settings → Security** changes the username/password. This signs out every other device.
 * **Forgot the password?** Delete `/mnt/user/appdata/unraid-cleanup/auth.json` and reload the page. You'll be asked to create an account again. Your settings are kept.
-* ncdu runs on the container's loopback interface only. It is reachable only through `/ncdu/` in the app, behind the same login.
+* There is no terminal in the app: everything is plain web pages and JSON calls behind the login.
 * Until you create the account, anyone who can reach the port could create it. Do the setup right after the first start. Don't expose this app to the internet; use a VPN (e.g. WireGuard or Tailscale) for remote access.
 
 ---
@@ -69,7 +69,7 @@ Everything is set from **Settings** in the sidebar. Nothing about your server is
 |---|---|
 | **Media libraries** | TV and movie library folders (picked with a folder browser), and which file extensions count as video |
 | **Torrents** | One or more torrent folders (e.g. a downloads folder and a cross-seed folder), how many days before items count as old, names to always skip |
-| **Cleanup rules** | Trash folder on/off, large-folder size threshold, where ncdu opens |
+| **Cleanup rules** | Trash folder on/off, large shows/movies size threshold, where disk usage scans start |
 | **Connections** | Sonarr and Radarr instances. Add as many as you like, e.g. a separate 4K Sonarr |
 | **Security** | Change the username/password |
 | **Advanced** | All settings as raw JSON |
@@ -128,12 +128,11 @@ These build a fake library with sparse files, run a fake Sonarr/Radarr, and exer
 * **Torrent clients.** This removes files, not torrents. Anything still loaded in your client will show "missing files". Use the client's seeding limits to remove torrents, or remove them there first. Don't add a folder that only holds `.torrent` files.
 * **Cross-seeds.** If a cross-seed is hardlinked to a download, deleting only one of them frees nothing. The **Frees** figure counts that space only when both are selected.
 * **Duplicates.** Sonarr and Radarr only track one file per episode or movie. The `untracked` copy is the stray. **Auto-select: untracked only** picks just those. When deleting, you can have the app **rescan** the series/movie in Sonarr/Radarr (so it picks up the remaining copy if you deleted the one it tracked) and **unmonitor** the episode/movie so another copy isn't downloaded. Each duplicate group also has its own **Unmonitor** button.
-* **ncdu deletes** are immediate and skip the trash folder.
 
 ## Environment variables
 
 | Var | Default | |
 |---|---|---|
 | `WEB_PORT` | 8080 | UI port inside the container |
-| `NCDU_ROOT` | `/data` | ncdu and the folder picker can't go outside this folder |
+| `DATA_ROOT` | `/data` | the folder picker and disk usage can't go outside this folder (`NCDU_ROOT` from older versions still works) |
 | `CONFIG_DIR` | `/config` | settings.json, auth.json, deletions.log |

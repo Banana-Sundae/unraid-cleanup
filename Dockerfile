@@ -1,9 +1,9 @@
 FROM python:3.12-alpine
 
 LABEL org.opencontainers.image.title="unraid-cleanup" \
-      org.opencontainers.image.description="Web UI to clean old torrents, duplicate videos and large TV folders (via Sonarr), plus ncdu in the browser"
+      org.opencontainers.image.description="Web UI to clean old torrents, duplicate videos and large shows/movies (via Sonarr/Radarr), with a disk usage browser"
 
-RUN apk add --no-cache ncdu ttyd tini
+RUN apk add --no-cache tini
 
 WORKDIR /app
 COPY requirements.txt .
@@ -15,8 +15,7 @@ RUN chmod +x docker/*.sh
 
 ENV CONFIG_DIR=/config \
     WEB_PORT=8080 \
-    NCDU_PORT=7681 \
-    NCDU_ROOT=/data \
+    DATA_ROOT=/data \
     PYTHONUNBUFFERED=1
 
 EXPOSE 8080

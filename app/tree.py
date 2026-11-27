@@ -1,7 +1,7 @@
-"""ncdu-style disk usage: scan a folder once, then browse sizes level by level.
+"""Disk usage browser: scan a folder once, then browse sizes level by level.
 
 The whole tree is kept in memory per scan job (directories only, plus the largest
-files in each directory), so browsing is instant after the scan. Like ncdu, a file
+files in each directory), so browsing is instant after the scan. A file
 with several hardlinks inside the scanned folder is counted once.
 """
 import heapq

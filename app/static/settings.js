@@ -43,7 +43,7 @@ async function putSettings(payload) {
   const res = await api("/api/settings", { method: "PUT", body: payload });
   SETTINGS = res.settings;
   await loadSettings();          // refreshes SAVED/DRAFT through settingsLoaded
-  await loadInfo();              // trash banner, ncdu default
+  await loadInfo();              // trash banner, disk usage start folder
   return res.warnings || [];
 }
 

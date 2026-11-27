@@ -295,11 +295,22 @@ def _season_number(name: str):
     return int(m.group(1)) if m else None
 
 
-def scan_large(cfg: dict, progress, min_gb=None, media=None) -> dict:
-    """Biggest show/movie folders across every TV and movie library.
+def _is_4k_path(path: str) -> bool:
+    low = os.path.basename(path.rstrip("/")).lower()
+    return any(k in low for k in ("4k", "uhd", "2160"))
 
-    Each folder is matched to the Sonarr (TV) or Radarr (movies) instance that manages it,
-    including separate 4K instances, so it can be removed through that app.
+
+def _group_name(name: str) -> str:
+    """'Movie (2020) {imdb-tt1} [Remux]' -> 'movie (2020)' so HD/4K folders line up."""
+    return _normalize_title(name)
+
+
+def scan_large(cfg: dict, progress, min_gb=None, media=None) -> dict:
+    """Biggest shows and movies across every TV and movie library.
+
+    Every folder is matched to the Sonarr (TV) / Radarr (movies) instance managing it, then
+    the HD and 4K versions of the same show/movie are grouped (on TVDB/TMDB id, or the
+    folder name when unmanaged). The size threshold applies to a group's combined size.
     media: subset of ("tv", "movies"); default both.
     """
     media = [m for m in (media or ["tv", "movies"]) if m in ("tv", "movies")]
@@ -318,52 +329,90 @@ def scan_large(cfg: dict, progress, min_gb=None, media=None) -> dict:
             if e.is_dir(follow_symlinks=False) and not e.name.startswith("."):
                 folders.append((kind, root, e))
 
-    results = []
+    versions = []
     for i, (kind, root, e) in enumerate(folders, 1):
         progress(f"{i}/{len(folders)}  {e.name}")
         st = tree_stats(e.path)
-        if not st or st["size"] < min_bytes:
+        if not st or st["size"] == 0:
             continue
-        seasons = []
-        if kind == "tv":
-            for sub in os.scandir(e.path):
-                if sub.is_dir(follow_symlinks=False):
-                    sst = tree_stats(sub.path) or {"size": 0, "files": 0}
-                    seasons.append({"name": sub.name, "number": _season_number(sub.name),
-                                    "size": sst["size"], "files": sst["files"]})
-            seasons.sort(key=lambda x: x["size"], reverse=True)
-        results.append({
+        versions.append({
             "path": e.path, "name": e.name, "library": root, "media": kind,
             "size": st["size"], "freeable": st["freeable"], "files": st["files"],
-            "seasons": seasons, "arr": None,
+            "seasons": [], "arr": None,
         })
 
-    results.sort(key=lambda r: r["size"], reverse=True)
-    results = results[: int(cfg["large_folder_limit"])]
-
+    # match every folder to Sonarr/Radarr
     checked = {}
     for kind, arr_kind, summarise, index_cls in (
             ("tv", "sonarr", arr.series_summary, arr.SeriesIndex),
             ("movies", "radarr", arr.movie_summary, lambda c: arr.ArrIndex(c, "radarr"))):
-        rows = [r for r in results if r["media"] == kind]
+        rows = [v for v in versions if v["media"] == kind]
         if not rows or not cfg.get(f"{arr_kind}_instances"):
             continue
         progress(f"matching folders to {arr_kind.capitalize()}…")
         index = index_cls(cfg)
         warnings += index.errors
         checked[arr_kind] = index.ok
-        for r in rows:
-            entry = index.lookup(r["path"])
-            r["arr"] = summarise(entry) if entry else None
+        for v in rows:
+            entry = index.lookup(v["path"])
+            v["arr"] = summarise(entry) if entry else None
+    for v in versions:
+        v["is_4k"] = bool(v["arr"] and v["arr"]["is_4k"]) or _is_4k_path(v["library"])
 
-    for i, r in enumerate(results):
-        r["id"] = str(i)
+    # group HD + 4K versions of the same show/movie
+    groups, key_to_group = [], {}
+    for v in versions:
+        keys = [("name", v["media"], _group_name(v["name"]))]
+        if v["arr"] and v["arr"].get("ext_id"):
+            keys.insert(0, ("ext", v["media"], v["arr"]["ext_id"]))
+        g = next((key_to_group[k] for k in keys if k in key_to_group), None)
+        if g is None:
+            g = {"media": v["media"], "versions": []}
+            groups.append(g)
+        g["versions"].append(v)
+        for k in keys:
+            key_to_group.setdefault(k, g)
+
+    kept = []
+    for g in groups:
+        g["size"] = sum(v["size"] for v in g["versions"])
+        if g["size"] >= min_bytes:
+            kept.append(g)
+    kept.sort(key=lambda g: g["size"], reverse=True)
+    kept = kept[: int(cfg["large_folder_limit"])]
+
+    items, vid = [], 0
+    for gi, g in enumerate(kept):
+        g["versions"].sort(key=lambda v: (not v["is_4k"], -v["size"]))   # 4K first
+        named = next((v["arr"] for v in g["versions"] if v["arr"]), None)
+        g.update({
+            "id": f"g{gi}",
+            "title": named["title"] if named else g["versions"][0]["name"],
+            "year": named.get("year") if named else None,
+            "files": sum(v["files"] for v in g["versions"]),
+            "has_4k": any(v["is_4k"] for v in g["versions"]),
+            "has_hd": any(not v["is_4k"] for v in g["versions"]),
+        })
+        for v in g["versions"]:
+            v["id"] = str(vid)
+            vid += 1
+            if v["media"] == "tv":
+                for sub in os.scandir(v["path"]):
+                    if sub.is_dir(follow_symlinks=False):
+                        sst = tree_stats(sub.path) or {"size": 0, "files": 0}
+                        v["seasons"].append({"name": sub.name, "number": _season_number(sub.name),
+                                             "size": sst["size"], "files": sst["files"]})
+                v["seasons"].sort(key=lambda x: x["size"], reverse=True)
+        items.append(g)
+
+    managed = sum(1 for g in items if any(v["arr"] for v in g["versions"]))
     return {
-        "items": results,
+        "items": items,
         "summary": {
-            "min_gb": min_bytes / GB, "count": len(results), "media": media,
-            "total": sum(r["size"] for r in results),
-            "matched": sum(1 for r in results if r["arr"]),
+            "min_gb": min_bytes / GB, "count": len(items), "media": media,
+            "versions": sum(len(g["versions"]) for g in items),
+            "total": sum(g["size"] for g in items),
+            "matched": managed,
             "sonarr": {"configured": bool(cfg.get("sonarr_instances")), "ok": checked.get("sonarr")},
             "radarr": {"configured": bool(cfg.get("radarr_instances")), "ok": checked.get("radarr")},
         },

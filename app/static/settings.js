@@ -264,6 +264,38 @@ function mapRow(m = { remote: "", local: "" }, suggested = false) {
   return tr;
 }
 
+const LOOKS_4K = /uhd|ultra|4k|2160/i;
+
+function renderProfiles(profiles, inst) {
+  const box = $("#inst-prof-body");
+  editing.profiles = profiles;
+  if (!profiles) {
+    box.innerHTML = `<div class="muted small">Click <b>Test</b> to load this instance's quality profiles.</div>`;
+    return;
+  }
+  if (!profiles.length) { box.innerHTML = `<div class="muted small">This instance has no quality profiles.</div>`; return; }
+  const chosen = new Set((inst && inst.uhd_profile_ids) || []);
+  const is4k = (p) => (chosen.size ? chosen.has(p.id) : LOOKS_4K.test(p.name));
+  const fb = inst ? inst.fallback_profile_id : null;
+  box.innerHTML = `
+    <div class="with-unit" style="margin-top:6px"><span>Switch to</span>
+      <select id="inst-fallback"><option value="">Don't suggest a profile</option>
+        ${profiles.map((p) => `<option value="${p.id}" ${p.id === fb ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div>
+    <div class="muted small" style="margin-top:8px">Profiles that count as 4K:</div>
+    <div class="profile-grid">${profiles.map((p) => `<label><input type="checkbox" class="inst-uhd" value="${p.id}" ${is4k(p) ? "checked" : ""}> ${esc(p.name)}</label>`).join("")}</div>`;
+}
+
+function readProfileSettings(inst) {
+  if (!editing.profiles) {   // never loaded: keep what was saved
+    return { uhd_profile_ids: (inst && inst.uhd_profile_ids) || [], fallback_profile_id: inst ? inst.fallback_profile_id : null };
+  }
+  const fb = $("#inst-fallback") ? $("#inst-fallback").value : "";
+  return {
+    uhd_profile_ids: $$(".inst-uhd:checked").map((c) => Number(c.value)),
+    fallback_profile_id: fb === "" ? null : Number(fb),
+  };
+}
+
 function readMaps() {
   return $$("#inst-maps tr").map((tr) => ({ remote: $(".m-remote", tr).value.trim(), local: $(".m-local", tr).value.trim() }))
     .filter((m) => m.remote || m.local);
@@ -287,7 +319,14 @@ function openInstance(kind, inst) {
   (inst ? inst.path_mappings : []).forEach((m) => $("#inst-maps").appendChild(mapRow(m)));
   $("#inst-test-out").innerHTML = "";
   $("#inst-delete").hidden = !inst;
+  renderProfiles(null, inst);
   $("#inst").showModal();
+  if (inst) {
+    $("#inst-prof-body").innerHTML = `<div class="muted small">Loading quality profiles…</div>`;
+    api(`/api/arr/profiles?kind=${kind}&id=${encodeURIComponent(inst.id)}`)
+      .then((p) => { if (editing && editing.id === inst.id) renderProfiles(p, inst); })
+      .catch(() => { if (editing && editing.id === inst.id) renderProfiles(null, inst); });
+  }
 }
 
 $("#inst-key-show").addEventListener("click", () => {
@@ -306,6 +345,8 @@ $("#inst-test").addEventListener("click", async () => {
   try {
     const r = await api("/api/arr/probe", { method: "POST", body: {
       kind: editing.kind, id: editing.id, url: $("#inst-url").value, api_key: $("#inst-key").value, is_4k: $("#inst-4k").checked } });
+    const current = SAVED[`${editing.kind}_instances`].find((x) => x.id === editing.id);
+    renderProfiles(r.profiles || [], editing.profiles ? { ...(current || {}), ...readProfileSettings(current) } : current);
     const existing = new Set(readMaps().map((m) => m.remote.replace(/\/$/, "")));
     let added = 0;
     for (const rf of r.root_folders) {
@@ -335,6 +376,7 @@ $("#inst-save").addEventListener("click", async () => {
   const inst = {
     id, name: $("#inst-name").value.trim(), url: $("#inst-url").value.trim(), api_key: $("#inst-key").value.trim(),
     public_url: $("#inst-public").value.trim(), is_4k: $("#inst-4k").checked, path_mappings: readMaps(),
+    ...readProfileSettings(SAVED[`${kind}_instances`].find((x) => x.id === id)),
   };
   const out = $("#inst-test-out");
   const problem = !inst.name ? "Give it a name" : !inst.url ? "Enter the URL" : !inst.api_key ? "Enter the API key"

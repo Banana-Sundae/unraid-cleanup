@@ -55,6 +55,8 @@ def _with_ids(cfg: dict) -> dict:
                 inst.setdefault("is_4k", False)
                 inst.setdefault("public_url", "")
                 inst.setdefault("path_mappings", [])
+                inst.setdefault("uhd_profile_ids", [])
+                inst.setdefault("fallback_profile_id", None)
     return cfg
 
 
@@ -181,6 +183,11 @@ def _normalise(cfg: dict) -> None:
                 inst["url"] = inst["url"].rstrip("/")
                 inst["public_url"] = inst["public_url"].rstrip("/")
                 inst["is_4k"] = bool(inst.get("is_4k"))
+                # 4K-removal settings: which profiles count as 4K, and what to switch to
+                inst["uhd_profile_ids"] = sorted({int(x) for x in inst.get("uhd_profile_ids") or []
+                                                  if str(x).lstrip("-").isdigit()})
+                fb = inst.get("fallback_profile_id")
+                inst["fallback_profile_id"] = int(fb) if str(fb).lstrip("-").isdigit() else None
                 maps = []
                 for m in inst.get("path_mappings") or []:
                     if isinstance(m, dict) and (m.get("local") or m.get("remote")):

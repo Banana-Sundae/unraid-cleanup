@@ -6,7 +6,7 @@ A small web app, protected by a login, for freeing space on an Unraid server.
 |---|---|---|
 | **Old torrents** | Lists items in your torrent folders (e.g. a downloads folder and a cross-seed folder) whose *newest* file is older than N days (default 14), biggest first | You pick, it confirms, then deletes (or moves to trash) |
 | **Duplicates** | TV: the same `SxxEyy` twice in one show. Movies: more than one video file in one movie folder. Optional HD↔4K cross-library mode | You pick, it confirms, then deletes (or moves to trash) |
-| **Large folders** | The biggest show and movie folders across all libraries (default over 50 GB), each matched to the Sonarr or Radarr instance that manages it, 4K instances included | **Only through Sonarr/Radarr**: delete a series or movie, or one season's files (unmonitoring it). Search box to filter by name. When deleting, if the same show/movie is also in another instance (e.g. a synced 4K one), you're offered an optional checkbox to delete it there too. **Explore** opens any folder in the disk usage browser |
+| **Large shows/movies** | The biggest shows and movies across all libraries (default over 50 GB), with HD and 4K versions grouped into one expandable row. Each version is matched to the Sonarr or Radarr instance that manages it, 4K instances included | **Only through Sonarr/Radarr**: delete a series or movie, or one season's files (unmonitoring it). Search box to filter by name. When deleting, if the same show/movie is also in another instance (e.g. a synced 4K one), you're offered an optional checkbox to delete it there too. When deleting a 4K version, the copy that stays can be switched from its 4K profile (e.g. Ultra-HD) to a 1080p one: pick the profile per instance in **Settings → Connections**, and confirm or change it in the delete dialog. **Explore** opens any folder in the disk usage browser |
 | **Disk usage** | A built-in, ncdu-style browser: scan a folder once, then click through folders sorted by size with % bars. The real `ncdu` terminal is still there as a second view | Delete button on items inside your library, torrent and trash folders (deleting inside the trash is permanent); ncdu's own `d` key in the terminal |
 
 Nothing is deleted without a confirm dialog. Every deletion is written to `/config/deletions.log`.
@@ -98,6 +98,7 @@ API keys are stored in `settings.json` (`chmod 600`) and are never sent back to 
 | Delete a season | `PUT /api/v3/series/{id}` (season unmonitored) → `PUT /api/v3/episode/monitor` → `DELETE /api/v3/episodefile/bulk` |
 | Match movie folders / tracked movie file | Radarr `GET /api/v3/movie` |
 | Delete movie | Radarr `DELETE /api/v3/movie/{id}?deleteFiles=true&addImportExclusion=…` |
+| Read quality profiles / switch a profile | `GET /api/v3/qualityprofile` · `PUT /api/v3/series/{id}` (Radarr `/movie/{id}`) with the new `qualityProfileId` |
 | Find the same show/movie in other instances | `GET /api/v3/series/{id}` → `GET /api/v3/series` on each other instance, matched on TVDB id (Radarr: `/movie`, TMDB id) |
 | Rescan after deleting a duplicate | Sonarr `POST /api/v3/command` `RescanSeries` · Radarr `POST /api/v3/command` `RescanMovie` |
 | Unmonitor a duplicate | Sonarr `PUT /api/v3/episode/monitor` (that episode) · Radarr `PUT /api/v3/movie/editor` |

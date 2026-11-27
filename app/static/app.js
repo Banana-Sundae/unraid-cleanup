@@ -82,7 +82,7 @@ async function deleteFromJob(job, ids, statusEl, extra = {}) {
 // ---------------------------------------------------------------- routing
 let INFO = {}, SETTINGS = {};
 const PAGE_TITLES = {
-  torrents: "Old torrents", dupes: "Duplicates", large: "Large folders", ncdu: "Disk usage",
+  torrents: "Old torrents", dupes: "Duplicates", large: "Large shows/movies", ncdu: "Disk usage",
   "settings/libraries": "Settings › Media libraries", "settings/torrents": "Settings › Torrents",
   "settings/cleanup": "Settings › Cleanup rules", "settings/connections": "Settings › Connections",
   "settings/security": "Settings › Security", "settings/advanced": "Settings › Advanced",
@@ -380,10 +380,45 @@ function arrState(x) {
   return !x.configured ? "not set up" : x.ok === false ? "✖ error" : x.ok ? "✔ connected" : "—";
 }
 
+const lOpen = new Set();   // expanded group / version ids, kept across re-renders
+
+function versionsOf(g) { return g.versions || [g]; }   // older scans had no groups
+
+function managedCell(v) {
+  const a = v.arr;
+  if (v.removed) return `<span class="badge">removed</span>`;
+  if (!a) return `<span class="badge orphan">not in ${v.media === "tv" ? "Sonarr" : "Radarr"}</span>`;
+  return `<a href="${esc(a.link)}" target="_blank" rel="noopener">${esc(a.title)}${a.year ? ` (${a.year})` : ""}</a>
+    <span class="badge${a.is_4k ? " k4" : ""}">${esc(a.instance)}</span>
+    ${a.monitored ? `<span class="badge tracked">monitored</span>` : `<span class="badge">unmonitored</span>`}`;
+}
+
+function versionActions(v) {
+  return (v.arr && !v.removed ? `<button class="danger small-btn l-del" data-v="${v.id}">Delete in ${ARR_LABEL[v.arr.kind]}…</button> ` : "") +
+    `<button class="small-btn l-ncdu" data-path="${esc(v.path)}" title="See what's taking the space in this folder">Explore</button>`;
+}
+
+function seasonRows(v, parentKey, indent, forceHidden = false) {
+  if (v.media !== "tv") return "";
+  const a = v.arr;
+  return v.seasons.map((se) => {
+    const ss = a && se.number != null ? (a.seasons || {})[String(se.number)] : null;
+    const canDel = a && se.number != null && ss && !v.removed && !se.removed;
+    return `<tr class="sub" data-parent="${parentKey}" ${lOpen.has(parentKey) && !forceHidden ? "" : "hidden"}>
+      <td style="padding-left:${indent}px">↳ ${esc(se.name)} ${ss ? (ss.monitored ? `<span class="badge tracked">monitored</span>` : `<span class="badge">unmonitored</span>`) : ""}
+        ${se.removed ? `<span class="badge">files deleted</span>` : ""}</td>
+      <td class="num">${fmt(se.size)}</td><td class="num">${se.files}</td><td></td>
+      <td>${canDel ? `<button class="small-btn l-sdel" data-v="${v.id}" data-season="${se.number}">Delete season files…</button>` : ""}</td></tr>`;
+  }).join("");
+}
+
+const qBadge = (v) => v.is_4k ? `<span class="badge k4">4K</span>` : `<span class="badge">HD</span>`;
+const arrow = (key) => (lOpen.has(key) ? "▾" : "▸");
+
 function renderLarge() {
   const { items, summary, warnings: ws } = lJob.result;
   const media = summary.media || ["tv"];
-  const label = media.length === 2 ? "folders" : media[0] === "tv" ? "shows" : "movies";
+  const label = media.length === 2 ? "shows & movies" : media[0] === "tv" ? "shows" : "movies";
   $("#l-summary").innerHTML = warnings(ws) +
     stat(`${label} over ${summary.min_gb} GB`, summary.count) +
     stat("combined size", fmt(summary.total)) +
@@ -393,55 +428,62 @@ function renderLarge() {
 
   const filter = $("#l-filter").value;
   const words = $("#l-search").value.toLowerCase().split(/\s+/).filter(Boolean);
-  const haystack = (it) => [it.name, it.arr && it.arr.title, baseName(it.library), it.arr && it.arr.instance]
+  const haystack = (g) => [g.title, ...versionsOf(g).flatMap((v) => [v.name, baseName(v.library), v.arr && v.arr.title, v.arr && v.arr.instance])]
     .filter(Boolean).join(" ").toLowerCase();
-  const shown = items.filter((it) => (filter === "all" || (filter === "unmanaged" ? !it.arr : !!it.arr)) &&
-    words.every((w) => haystack(it).includes(w)));
-  if (!items.length) { $("#l-results").innerHTML = `<p class="muted">No folders over ${summary.min_gb} GB.</p>`; return; }
+  const shown = items.filter((g) => {
+    const vs = versionsOf(g);
+    const ok = filter === "all" || (filter === "unmanaged" ? vs.some((v) => !v.arr) : vs.some((v) => v.arr));
+    return ok && words.every((w) => haystack(g).includes(w));
+  });
+  if (!items.length) { $("#l-results").innerHTML = `<p class="muted">Nothing over ${summary.min_gb} GB.</p>`; return; }
   if (!shown.length) { $("#l-results").innerHTML = `<p class="muted">Nothing matches${words.length ? ` "${esc($("#l-search").value)}"` : " this filter"}.</p>`; return; }
 
-  $("#l-results").innerHTML = `<table class="sticky-head"><thead><tr><th>Folder</th><th class="num">Size</th>
-      <th class="num">Files</th><th>Managed by</th><th>Actions</th></tr></thead><tbody>
-    ${shown.map((it) => {
-      const a = it.arr, kindLabel = it.media === "tv" ? "TV" : "Movie";
-      const appName = a ? ARR_LABEL[a.kind] : (it.media === "tv" ? "Sonarr" : "Radarr");
-      const managed = it.removed ? `<span class="badge">removed</span>`
-        : a ? `<a href="${esc(a.link)}" target="_blank" rel="noopener">${esc(a.title)}${a.year ? ` (${a.year})` : ""}</a>
-             <span class="badge${a.is_4k ? " k4" : ""}">${esc(a.instance)}</span>
-             ${a.status ? `<span class="badge">${esc(a.status)}</span>` : ""}
-             ${a.monitored ? `<span class="badge tracked">monitored</span>` : `<span class="badge">unmonitored</span>`}`
-        : `<span class="badge orphan">not in ${appName}</span>`;
-      const actions = (a && !it.removed
-        ? `<button class="danger small-btn l-del" data-id="${it.id}">Delete in ${ARR_LABEL[a.kind]}…</button> ` : "") +
-        `<button class="small-btn l-ncdu" data-path="${esc(it.path)}" title="See what's taking the space in this folder">Explore</button>`;
-      const seasons = it.media !== "tv" ? "" : it.seasons.map((se) => {
-        const ss = a && se.number != null ? (a.seasons || {})[String(se.number)] : null;
-        const canDel = a && se.number != null && ss && !it.removed && !se.removed;
-        return `<tr class="sub" data-parent="${it.id}" hidden>
-          <td style="padding-left:28px">↳ ${esc(se.name)} ${ss ? (ss.monitored ? `<span class="badge tracked">monitored</span>` : `<span class="badge">unmonitored</span>`) : ""}
-            ${se.removed ? `<span class="badge">files deleted</span>` : ""}</td>
-          <td class="num">${fmt(se.size)}</td><td class="num">${se.files}</td><td></td>
-          <td>${canDel ? `<button class="small-btn l-sdel" data-id="${it.id}" data-season="${se.number}">Delete season files…</button>` : ""}</td></tr>`;
-      }).join("");
-      const expandable = it.media === "tv" && it.seasons.length;
-      return `<tr class="${expandable ? "clickable " : ""}l-row ${it.removed ? "deleted" : ""}" data-id="${it.id}">
-        <td class="name">${expandable ? "▸ " : ""}${esc(it.name)} <span class="badge">${kindLabel}</span>
-          <div class="muted small" title="${esc(it.path)}">in ${esc(baseName(it.library))}</div></td>
-        <td class="num">${fmt(it.size)}</td><td class="num">${it.files}</td>
-        <td>${managed}</td><td class="nowrap">${actions}</td></tr>${seasons}`;
-    }).join("")}</tbody></table>
+  const rows = shown.map((g) => {
+    const vs = versionsOf(g);
+    const kind = g.media === "tv" ? "TV" : "Movie";
+    const allRemoved = vs.every((v) => v.removed);
+    if (vs.length === 1) {
+      // one version: the group row is the version row
+      const v = vs[0], key = `v${v.id}`, canExpand = v.media === "tv" && v.seasons.length;
+      return `<tr class="${canExpand ? "clickable " : ""}l-toggle ${allRemoved ? "deleted" : ""}" data-key="${key}">
+        <td class="name">${canExpand ? arrow(key) + " " : ""}<b>${esc(g.title || v.name)}</b>${g.year ? ` (${g.year})` : ""}
+          <span class="badge">${kind}</span> ${qBadge(v)}
+          <div class="muted small" title="${esc(v.path)}">${esc(v.name)} · in ${esc(baseName(v.library))}</div></td>
+        <td class="num">${fmt(v.size)}</td><td class="num">${v.files}</td>
+        <td>${managedCell(v)}</td><td class="nowrap">${versionActions(v)}</td></tr>${seasonRows(v, key, 28)}`;
+    }
+    const gk = g.id;
+    const vrows = vs.map((v) => {
+      const key = `v${v.id}`, canExpand = v.media === "tv" && v.seasons.length;
+      return `<tr class="sub ver ${canExpand ? "clickable " : ""}l-toggle ${v.removed ? "deleted" : ""}" data-key="${key}" data-parent="${gk}" ${lOpen.has(gk) ? "" : "hidden"}>
+        <td class="name" style="padding-left:28px">${canExpand ? arrow(key) + " " : ""}${qBadge(v)} ${esc(v.name)}
+          <div class="muted small" title="${esc(v.path)}">in ${esc(baseName(v.library))}</div></td>
+        <td class="num">${fmt(v.size)}</td><td class="num">${v.files}</td>
+        <td>${managedCell(v)}</td><td class="nowrap">${versionActions(v)}</td></tr>
+        ${seasonRows(v, key, 56, !lOpen.has(gk))}`;
+    }).join("");
+    return `<tr class="clickable l-toggle group-row ${allRemoved ? "deleted" : ""}" data-key="${gk}">
+      <td class="name">${arrow(gk)} <b>${esc(g.title)}</b>${g.year ? ` (${g.year})` : ""} <span class="badge">${kind}</span>
+        ${g.has_4k ? `<span class="badge k4">4K</span>` : ""}${g.has_hd ? `<span class="badge">HD</span>` : ""}
+        <div class="muted small">${vs.length} versions</div></td>
+      <td class="num">${fmt(g.size)}</td><td class="num">${g.files}</td>
+      <td>${vs.filter((v) => v.arr).map((v) => `<span class="badge${v.arr.is_4k ? " k4" : ""}">${esc(v.arr.instance)}</span>`).join("") || `<span class="badge orphan">not managed</span>`}</td>
+      <td class="muted small">expand to manage each version</td></tr>${vrows}`;
+  }).join("");
+
+  $("#l-results").innerHTML = `<table class="sticky-head"><thead><tr><th>Show / movie</th><th class="num">Size</th>
+      <th class="num">Files</th><th>Managed by</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table>
     ${shown.length < items.length ? `<p class="muted small">Showing ${shown.length} of ${items.length}.</p>` : ""}`;
 
-  const byId = Object.fromEntries(items.map((i) => [i.id, i]));
-  $$(".l-row.clickable").forEach((row) => row.addEventListener("click", (e) => {
+  const byV = Object.fromEntries(items.flatMap((g) => versionsOf(g)).map((v) => [v.id, v]));
+  $$(".l-toggle.clickable").forEach((row) => row.addEventListener("click", (e) => {
     if (e.target.closest("button,a")) return;
-    const open = $$(`tr[data-parent="${row.dataset.id}"]`);
-    const show = open.length && open[0].hidden;
-    open.forEach((r) => (r.hidden = !show));
-    row.cells[0].innerHTML = row.cells[0].innerHTML.replace(/^[▸▾]/, show ? "▾" : "▸");
+    const key = row.dataset.key;
+    if (lOpen.has(key)) lOpen.delete(key); else lOpen.add(key);
+    renderLarge();
   }));
-  $$(".l-del").forEach((b) => b.addEventListener("click", () => arrDelete(byId[b.dataset.id])));
-  $$(".l-sdel").forEach((b) => b.addEventListener("click", () => sonarrDeleteSeason(byId[b.dataset.id], Number(b.dataset.season))));
+  $$(".l-del").forEach((b) => b.addEventListener("click", () => arrDelete(byV[b.dataset.v])));
+  $$(".l-sdel").forEach((b) => b.addEventListener("click", () => sonarrDeleteSeason(byV[b.dataset.v], Number(b.dataset.season))));
   $$(".l-ncdu").forEach((b) => b.addEventListener("click", () => window.exploreFolder(b.dataset.path)));
 }
 
@@ -450,43 +492,71 @@ async function arrDelete(it) {
   const what = a.kind === "sonarr" ? "series" : "movie";
   const exclusion = a.kind === "sonarr" ? "Add import list exclusion (stop lists re-adding it)"
     : "Add exclusion (stop lists and searches re-adding it)";
+  const is4k = !!(it.is_4k || a.is_4k);
   // The same show/movie in your other instances (e.g. a synced HD + 4K pair)
   let others = { matches: [], errors: [] };
   setStatus($("#l-status"), `Checking your other ${app} instances…`);
   try { others = await api(`/api/arr/counterparts?kind=${a.kind}&instance=${encodeURIComponent(a.instance)}&id=${a.id}`); }
   catch (e) { others.errors = [e.message]; }
   setStatus($("#l-status"), "");
+
+  const profileOpt = (m, i) => {
+    if (!is4k || !m.profiles || !m.profiles.length) return "";
+    const target = m.fallback_profile_id ?? (m.profiles.find((p) => !/uhd|ultra|4k|2160/i.test(p.name)) || m.profiles[0]).id;
+    return `<div class="profile-opt">
+      <label><input type="checkbox" class="o-prof" data-i="${i}" ${m.profile_is_4k && m.fallback_profile_id != null ? "checked" : ""}>
+        Keep it in <b>${esc(m.instance)}</b> but change its profile from <b>${esc(m.profile_name || "?")}</b> to</label>
+      <select class="o-prof-sel" data-i="${i}">${m.profiles.map((p) => `<option value="${p.id}" ${p.id === target ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select>
+      ${m.profile_is_4k ? `<div class="muted small">${esc(m.profile_name)} is a 4K profile, so ${esc(m.instance)} would keep syncing/grabbing 4K.</div>`
+        : `<div class="muted small">${esc(m.profile_name || "Its profile")} isn't marked as 4K — probably no change needed.</div>`}
+    </div>`;
+  };
   const otherHtml = others.matches.length ? `
      <div class="also-box">
        <p><b>Also in ${others.matches.length > 1 ? "these instances" : "another instance"}.</b>
          If they're synced, deleting from only one makes the other re-add it.</p>
-       ${others.matches.map((m, i) => `<label><input type="checkbox" class="o-also" data-i="${i}">
+       ${others.matches.map((m, i) => `<div class="also-item"><label><input type="checkbox" class="o-also" data-i="${i}">
          Also delete from <b>${esc(m.instance)}</b>${m.is_4k ? ` <span class="badge k4">4K</span>` : ""} —
-         ${esc(m.title)}${m.year ? ` (${m.year})` : ""}${m.size_on_disk != null ? `, ${fmt(m.size_on_disk)} on disk` : ""}
-         ${m.path ? `<div class="muted small">${esc(m.path)}</div>` : ""}</label>`).join("")}
-       <p class="muted small">The delete-files and exclusion choices above apply to these too.</p>
+         ${esc(m.title)}${m.year ? ` (${m.year})` : ""}${m.size_on_disk != null ? `, ${fmt(m.size_on_disk)} on disk` : ""}</label>
+         ${profileOpt(m, i)}</div>`).join("")}
+       <p class="muted small">The delete-files and exclusion choices above apply to anything ticked here too.</p>
      </div>` : "";
   const errHtml = others.errors.length ? `<div class="warn small">Couldn't check every instance: ${others.errors.map(esc).join("; ")}</div>` : "";
-  const body = await confirmDialog(`Delete "${a.title}" from ${app} (${a.instance})?`,
+  const dlgPromise = confirmDialog(`Delete "${a.title}"${is4k ? " (4K)" : ""} from ${app} (${a.instance})?`,
     `<p>Folder: <code>${esc(it.path)}</code> — ${fmt(it.size)} on disk.</p>
      <label><input type="checkbox" id="o-files" checked> Delete files from disk</label>
      <label><input type="checkbox" id="o-excl"> ${exclusion}</label>
      ${otherHtml}${errHtml}`, `Delete ${what}`);
+  // deleting a copy entirely makes changing its profile pointless
+  $$("#dlg-body .o-also").forEach((c) => c.addEventListener("change", () => {
+    const p = $(`#dlg-body .o-prof[data-i="${c.dataset.i}"]`);
+    if (p) { p.disabled = c.checked; if (c.checked) p.checked = false; }
+  }));
+  const body = await dlgPromise;
   if (!body) return;
   const opts = { delete_files: $("#o-files", body).checked, add_exclusion: $("#o-excl", body).checked };
   const targets = [{ instance: a.instance, id: a.id, title: a.title }].concat(
     $$(".o-also:checked", body).map((c) => others.matches[Number(c.dataset.i)]));
+  const profiles = $$(".o-prof:checked", body).map((c) => ({
+    m: others.matches[Number(c.dataset.i)], pid: Number($(`.o-prof-sel[data-i="${c.dataset.i}"]`, body).value) }));
   const done = [], failed = [];
   for (const t of targets) {
     try {
       if (a.kind === "sonarr") await api("/api/sonarr/delete-series", { method: "POST", body: { ...opts, instance: t.instance, series_id: t.id } });
       else await api("/api/radarr/delete-movie", { method: "POST", body: { ...opts, instance: t.instance, movie_id: t.id } });
-      done.push(t.instance);
-      // mark it removed if that instance's folder is also in this list
-      lJob.result.items.forEach((x) => { if (x.arr && x.arr.kind === a.kind && x.arr.instance === t.instance && x.arr.id === t.id) x.removed = true; });
+      done.push(`deleted in ${t.instance}`);
+      lJob.result.items.flatMap((g) => versionsOf(g)).forEach((x) => {
+        if (x.arr && x.arr.kind === a.kind && x.arr.instance === t.instance && x.arr.id === t.id) x.removed = true;
+      });
     } catch (e) { failed.push(`${t.instance}: ${e.message}`); }
   }
-  setStatus($("#l-status"), (done.length ? `Deleted "${a.title}" in ${done.join(" and ")}.` : "") +
+  for (const { m, pid } of profiles) {
+    try {
+      const r = await api("/api/arr/set-profile", { method: "POST", body: { kind: a.kind, instance: m.instance, id: m.id, profile_id: pid } });
+      done.push(`${m.instance} ${r.detail}`);
+    } catch (e) { failed.push(`${m.instance} profile: ${e.message}`); }
+  }
+  setStatus($("#l-status"), (done.length ? `"${a.title}": ${done.join(", ")}.` : "") +
     (failed.length ? ` Failed — ${failed.join("; ")}` : ""), failed.length > 0);
   renderLarge();
 }
@@ -592,7 +662,7 @@ async function duDelete(path, size) {
     `<p><code>${esc(path)}</code> — ${fmt(size)}</p>
      <p>${inTrash ? "<b>It's in the trash folder, so this deletes it permanently.</b>"
        : INFO.trash_dir ? `It will be moved to <code>${esc(INFO.trash_dir)}</code>.` : "<b>This permanently deletes it.</b>"}</p>
-     <p class="muted small">If Sonarr or Radarr manages this, deleting it from the Large folders page keeps them in sync instead.</p>`, "Delete");
+     <p class="muted small">If Sonarr or Radarr manages this, deleting it from Large shows/movies keeps them in sync instead.</p>`, "Delete");
   if (!ok) return;
   try {
     const r = await api("/api/tree/delete", { method: "POST", body: { job_id: uJob.id, path } });

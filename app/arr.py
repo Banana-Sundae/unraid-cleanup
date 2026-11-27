@@ -160,6 +160,8 @@ def movie_summary(entry: dict) -> dict:
         "monitored": m.get("monitored"),
         "has_file": m.get("hasFile"),
         "size_on_disk": size,
+        "ext_id": m.get("tmdbId"),
+        "quality_profile_id": m.get("qualityProfileId"),
         "link": f"{base}/movie/{m.get('titleSlug') or m.get('tmdbId') or m['id']}",
     }
 
@@ -186,6 +188,8 @@ def series_summary(entry: dict) -> dict:
         "monitored": s.get("monitored"),
         "size_on_disk": stats.get("sizeOnDisk"),
         "episode_files": stats.get("episodeFileCount"),
+        "ext_id": s.get("tvdbId"),
+        "quality_profile_id": s.get("qualityProfileId"),
         "link": f"{base}/series/{s.get('titleSlug', '')}",
         "seasons": {
             str(se["seasonNumber"]): {
@@ -285,10 +289,12 @@ def probe(kind: str, url: str, api_key: str, is_4k: bool, cfg: dict) -> dict:
     if app_name and app_name != kind:
         raise ArrError(f"That URL is {status.get('appName')}, not {kind.capitalize()}")
     roots = request(inst, "GET", "/rootfolder", timeout=10) or []
+    profiles = quality_profiles(inst)
     libs = cfg["tv_dirs"] if kind == "sonarr" else cfg["movie_dirs"]
     return {
         "app": status.get("appName", kind.capitalize()),
         "version": status.get("version", "?"),
+        "profiles": profiles,
         "root_folders": [
             {"remote": r["path"], "free_space": r.get("freeSpace"),
              "suggested_local": suggest_local(r["path"], libs, is_4k)}
@@ -339,6 +345,7 @@ def counterparts(cfg: dict, kind: str, instance_name: str, item_id: int) -> dict
     for inst in cfg.get(f"{kind}_instances", []):
         if inst["name"] == src["name"]:
             continue
+        profiles = None
         try:
             rows = request(inst, "GET", endpoint) or []
         except ArrError as e:
@@ -352,10 +359,53 @@ def counterparts(cfg: dict, kind: str, instance_name: str, item_id: int) -> dict
             size = r.get("sizeOnDisk")
             if size is None:
                 size = (r.get("statistics") or {}).get("sizeOnDisk")
+            if profiles is None:
+                try:
+                    profiles = quality_profiles(inst)
+                except ArrError as e:
+                    errors.append(str(e))
+                    profiles = []
+            pid = r.get("qualityProfileId")
+            current = next((p for p in profiles if p["id"] == pid), None)
             matches.append({
+                "profile_id": pid,
+                "profile_name": current["name"] if current else None,
+                "profile_is_4k": bool(current) and is_4k_profile(inst, current),
+                "fallback_profile_id": inst.get("fallback_profile_id"),
+                "profiles": profiles,
                 "kind": kind, "instance": inst["name"], "is_4k": bool(inst.get("is_4k")),
                 "id": r["id"], "title": r.get("title"), "year": r.get("year"),
                 "path": remote_to_local(r["path"], inst) if r.get("path") else None,
                 "size_on_disk": size,
             })
     return {"matches": matches, "errors": errors}
+
+
+# ---------- quality profiles (switching a show/movie off 4K when its 4K copy is removed) ----------
+
+_4K_NAME = ("uhd", "ultra", "4k", "2160")
+
+
+def quality_profiles(inst: dict) -> list[dict]:
+    rows = request(inst, "GET", "/qualityprofile", timeout=15) or []
+    return [{"id": p["id"], "name": p.get("name", str(p["id"]))} for p in rows]
+
+
+def is_4k_profile(inst: dict, profile: dict) -> bool:
+    """Ticked in the instance's settings, or (if none ticked) named like UHD / Ultra-HD / 4K / 2160."""
+    chosen = inst.get("uhd_profile_ids") or []
+    if chosen:
+        return profile["id"] in chosen
+    return any(k in profile["name"].lower() for k in _4K_NAME)
+
+
+def set_quality_profile(inst: dict, kind: str, item_id: int, profile_id: int) -> str:
+    endpoint = "/series" if kind == "sonarr" else "/movie"
+    item = request(inst, "GET", f"{endpoint}/{int(item_id)}")
+    names = {p["id"]: p["name"] for p in quality_profiles(inst)}
+    if int(profile_id) not in names:
+        raise ArrError(f"{inst['name']}: quality profile {profile_id} doesn't exist")
+    before = names.get(item.get("qualityProfileId"), item.get("qualityProfileId"))
+    item["qualityProfileId"] = int(profile_id)
+    request(inst, "PUT", f"{endpoint}/{int(item_id)}", body=item)
+    return f"profile {before} → {names[int(profile_id)]}"

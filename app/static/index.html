@@ -14,7 +14,7 @@
   <nav>
     <a href="#/torrents" data-page="torrents"><span class="ico">⬇</span> Old torrents</a>
     <a href="#/dupes" data-page="dupes"><span class="ico">⧉</span> Duplicates</a>
-    <a href="#/large" data-page="large"><span class="ico">▤</span> Large folders</a>
+    <a href="#/large" data-page="large"><span class="ico">▤</span> Large shows/movies</a>
     <a href="#/ncdu" data-page="ncdu"><span class="ico">◔</span> Disk usage</a>
     <a href="#/settings/libraries" data-page="settings" class="group"><span class="ico">⚙</span> Settings</a>
     <div class="subnav">
@@ -119,10 +119,11 @@
       </select>
       <span class="status" id="l-status"></span>
     </div>
-    <p class="hint">The biggest show and movie folders across all your libraries, each matched to the Sonarr or
-      Radarr instance that manages it (including 4K instances). Nothing is deleted from disk directly: removal
-      goes through that app so it stays in sync and won't re-download it. Click a show to see its seasons;
-      <b>ncdu</b> opens the folder for a manual look.</p>
+    <p class="hint">The biggest shows and movies across all your libraries, with HD and 4K versions grouped
+      together — expand a row to see each version and the Sonarr or Radarr instance that manages it. Nothing is
+      deleted from disk directly: removal goes through that app so it stays in sync. Deleting a 4K version can also
+      switch the copy that stays onto a 1080p profile (set per instance in Settings › Connections).
+      <b>Explore</b> opens a folder in the disk usage browser.</p>
     <div id="l-summary" class="summary"></div>
     <div id="l-results"></div>
   </section>
@@ -167,13 +168,13 @@
   <section id="page-settings/libraries" class="page settings-page">
     <div class="card">
       <h3>TV libraries</h3>
-      <p class="hint">Folders that contain one subfolder per show. Used for TV duplicates and the Large folders page.</p>
+      <p class="hint">Folders that contain one subfolder per show. Used for TV duplicates and Large shows/movies.</p>
       <div class="pathlist" data-list="tv_dirs"></div>
       <button class="add-path" data-list="tv_dirs">+ Add TV folder</button>
     </div>
     <div class="card">
       <h3>Movie libraries</h3>
-      <p class="hint">Folders that contain one subfolder per movie. Used for movie duplicates and the Large folders page.</p>
+      <p class="hint">Folders that contain one subfolder per movie. Used for movie duplicates and Large shows/movies.</p>
       <div class="pathlist" data-list="movie_dirs"></div>
       <button class="add-path" data-list="movie_dirs">+ Add movie folder</button>
     </div>
@@ -228,9 +229,9 @@
       <p class="hint">Deletes made inside ncdu are always permanent.</p>
     </div>
     <div class="card">
-      <h3>Large folders</h3>
+      <h3>Large shows/movies</h3>
       <div class="field">
-        <label for="f-min-gb">Show folders bigger than</label>
+        <label for="f-min-gb">Show items bigger than</label>
         <div class="with-unit"><input type="number" id="f-min-gb" min="0" step="1" data-bind="large_folder_min_gb" data-type="number"><span>GB</span></div>
       </div>
       <div class="field">
@@ -354,6 +355,12 @@
     <table class="maps"><thead><tr><th>Remote (in the app)</th><th>Local (here)</th><th></th></tr></thead>
       <tbody id="inst-maps"></tbody></table>
     <button id="inst-add-map" type="button" class="small-btn">+ Add mapping</button>
+  </div>
+  <div class="field" id="inst-prof-field">
+    <label>When a 4K copy is removed</label>
+    <small>When you delete only the 4K version of a show/movie, the copy that stays in this instance can be
+      switched off its 4K profile so it isn't synced or grabbed in 4K again. You're always asked before it happens.</small>
+    <div id="inst-prof-body"></div>
   </div>
   <div id="inst-test-out"></div>
   <menu>

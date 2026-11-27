@@ -575,3 +575,32 @@ def arr_counterparts(kind: str, instance: str, id: int):
     if kind not in ("sonarr", "radarr"):
         raise HTTPException(400, "kind must be sonarr or radarr")
     return _arr_call(lambda: arr.counterparts(config.load(), kind, instance, id))
+
+
+
+@app.get("/api/arr/profiles")
+def arr_profiles(kind: str, id: str):
+    """Quality profiles of a saved instance (for its settings)."""
+    if kind not in ("sonarr", "radarr"):
+        raise HTTPException(400, "kind must be sonarr or radarr")
+    inst = next((i for i in config.load()[f"{kind}_instances"] if i["id"] == id), None)
+    if not inst:
+        raise HTTPException(404, "instance not found — save it first")
+    return _arr_call(lambda: arr.quality_profiles(inst))
+
+
+class ProfileReq(BaseModel):
+    kind: str
+    instance: str
+    id: int
+    profile_id: int
+
+
+@app.post("/api/arr/set-profile")
+def arr_set_profile(req: ProfileReq):
+    if req.kind not in ("sonarr", "radarr"):
+        raise HTTPException(400, "kind must be sonarr or radarr")
+    inst = _arr_call(lambda: arr.find_instance(config.load(), req.kind, req.instance))
+    what = _arr_call(lambda: arr.set_quality_profile(inst, req.kind, req.id, req.profile_id))
+    fsops.log(f"{req.kind}[{req.instance}] id={req.id}: {what}")
+    return {"ok": True, "detail": what}

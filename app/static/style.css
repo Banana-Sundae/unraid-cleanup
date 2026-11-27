@@ -255,3 +255,15 @@ table.du .name a:hover { color: var(--accent); text-decoration: underline; }
 .bar span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), #ffb26b); border-radius: 5px; }
 .also-box { border: 1px solid #a371f7; background: #241a36; border-radius: 8px; padding: 8px 12px; margin-top: 12px; }
 .also-box p { margin: 4px 0; }
+tr.group-row td { background: #20242c; }
+tr.ver td { background: #1b1e25; }
+.also-item { padding: 6px 0; border-top: 1px solid #3a2f52; }
+.also-item:first-of-type { border-top: 0; }
+.profile-opt { margin: 4px 0 0 24px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.profile-opt label { display: inline !important; margin: 0 !important; }
+.profile-opt .muted { flex-basis: 100%; }
+.profile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 4px 12px; margin-top: 6px; }
+.profile-grid label { font-size: 13px; display: flex; gap: 6px; align-items: center; }
+#inst #inst-prof-field { grid-template-columns: 1fr; }
+#inst #inst-prof-field > small { grid-column: 1; }
+#inst-prof-body .with-unit select { min-width: 220px; }

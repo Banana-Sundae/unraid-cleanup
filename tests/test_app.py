@@ -18,7 +18,9 @@ USER, PASSWORD = "admin", "correct horse battery"
 
 # ------------------------------------------------------------------ fake *arr
 CALLS = []
+PROFILES = [{"id": 1, "name": "HD-1080p"}, {"id": 2, "name": "Ultra-HD"}]
 SERIES = [{"id": 7, "title": "Big Show", "year": 2010, "titleSlug": "big-show", "status": "ended", "tvdbId": 4242,
+           "qualityProfileId": 2,
            "monitored": True, "path": "/tv/Big Show (2010)",
            "statistics": {"sizeOnDisk": 90 * GB, "episodeFileCount": 2},
            "seasons": [{"seasonNumber": 1, "monitored": True, "statistics": {"sizeOnDisk": 60 * GB}},
@@ -50,6 +52,8 @@ class FakeArr(BaseHTTPRequestHandler):
         p = u.path
         if p == "/api/v3/system/status":
             return self._send({"appName": self.server.name, "version": "4.0.0"})
+        if p == "/api/v3/qualityprofile":
+            return self._send(PROFILES)
         if p == "/api/v3/rootfolder":
             if self.server.name == "Sonarr":
                 return self._send([{"path": "/tv", "freeSpace": 5 * GB}, {"path": "/data/media/tv-uhd", "freeSpace": 5 * GB}])
@@ -61,7 +65,10 @@ class FakeArr(BaseHTTPRequestHandler):
                  "movieFile": {"path": "/movies/Movie (2020)/Movie (2020) [Bluray-1080p].mkv"}},
                 {"id": 2, "title": "Not On Disk", "path": "/movies/Not On Disk (2001)", "hasFile": False}])
         if self.server.name == "Radarr" and p == "/api/v3/movie/1":
-            return self._send(None if method == "DELETE" else {"id": 1, "title": "Movie", "year": 2020, "tmdbId": 99})
+            if method == "PUT":
+                return self._send(body)
+            return self._send(None if method == "DELETE" else
+                              {"id": 1, "title": "Movie", "year": 2020, "tmdbId": 99, "qualityProfileId": 2})
         if p == "/api/v3/series":
             return self._send(SERIES)
         if p == "/api/v3/series/7":
@@ -400,23 +407,35 @@ def test_delete_guards(client, env):
 # ================================================================== large TV + Sonarr actions
 def test_large_folders_across_tv_and_movies(client):
     res = scan(client, "large", min_gb=40)["result"]
-    by = {(r["media"], os.path.basename(r["library"]), r["name"]): r for r in res["items"]}
-    hd = by[("tv", "tv", "Big Show (2010)")]
-    uhd = by[("tv", "tv-uhd", "Big Show (2010)")]
-    movie4k = by[("movies", "movies-uhd", "Movie (2020) {imdb-tt1}")]
+    groups = {(g["media"], g["title"]): g for g in res["items"]}
+    show = groups[("tv", "Big Show")]
+    # HD and 4K folders of the same show are one group; the 4K copy listed first
+    libs = [os.path.basename(v["library"]) for v in show["versions"]]
+    assert libs == ["tv-uhd", "tv"] and show["has_4k"] and show["has_hd"]
+    assert show["size"] == sum(v["size"] for v in show["versions"])
+    uhd, hd = show["versions"]
+    assert uhd["is_4k"] and not hd["is_4k"]
     assert hd["arr"]["kind"] == "sonarr" and hd["arr"]["id"] == 7 and hd["arr"]["link"].endswith("/series/big-show")
+    assert hd["arr"]["ext_id"] == 4242 and hd["arr"]["quality_profile_id"] == 2
     assert uhd["arr"] is None              # 4K copy must never be matched to the HD Sonarr
-    assert movie4k["arr"] is None          # nor the 4K movie to the HD Radarr
-    assert movie4k["seasons"] == []
+    assert hd["seasons"] and uhd["seasons"]
+    # the movie: 4K folder name has an {imdb} tag but still groups with the HD folder
+    movie = next(g for g in res["items"] if g["media"] == "movies" and "Movie (2020)" in [v["name"] for v in g["versions"]])
+    names = sorted(v["name"] for v in movie["versions"])
+    assert names == ["Movie (2020)", "Movie (2020) {imdb-tt1}"]
+    radarr = next(v for v in movie["versions"] if v["arr"])
+    assert radarr["arr"]["kind"] == "radarr" and radarr["arr"]["id"] == 1 and radarr["arr"]["link"].endswith("/movie/movie-2020")
+    assert all(v["seasons"] == [] for v in movie["versions"])
     assert res["summary"]["sonarr"]["ok"] and res["summary"]["radarr"]["ok"]
-    assert [r["size"] for r in res["items"]] == sorted((r["size"] for r in res["items"]), reverse=True)
+    assert [g["size"] for g in res["items"]] == sorted((g["size"] for g in res["items"]), reverse=True)
+    ids = [v["id"] for g in res["items"] for v in g["versions"]]
+    assert len(ids) == len(set(ids))
 
-    # the HD movie folder (13 GB) matches Radarr when the threshold allows it
-    small = scan(client, "large", min_gb=10, media=["movies"])["result"]
-    assert {r["media"] for r in small["items"]} == {"movies"}
-    movie = next(r for r in small["items"] if r["name"] == "Movie (2020)")
-    assert movie["arr"]["kind"] == "radarr" and movie["arr"]["id"] == 1
-    assert movie["arr"]["link"].endswith("/movie/movie-2020")
+    # threshold applies to the group total: a small HD copy still shows next to its big 4K copy
+    hd_only = hd["size"]
+    small = scan(client, "large", min_gb=(hd_only / GB) + 1, media=["tv"])["result"]
+    assert any(len(g["versions"]) == 2 for g in small["items"])
+    assert {g["media"] for g in scan(client, "large", min_gb=1, media=["movies"])["result"]["items"]} == {"movies"}
 
     CALLS.clear()
     r = client.post("/api/radarr/delete-movie", json={"instance": "Radarr", "movie_id": 1,
@@ -669,3 +688,49 @@ def test_counterparts_in_other_instances(client, arr_ports):
         assert client.get("/api/arr/counterparts", params={"kind": "lidarr", "instance": "x", "id": 1}).status_code == 400
     finally:
         client.put("/api/settings", json=got)
+
+
+# ================================================================== quality profile switch after removing 4K
+def test_profiles_and_switch(client, arr_ports):
+    got = client.get("/api/settings").json()
+    sid = got["sonarr_instances"][0]["id"]
+    assert client.get("/api/arr/profiles", params={"kind": "sonarr", "id": sid}).json() == [
+        {"id": 1, "name": "HD-1080p"}, {"id": 2, "name": "Ultra-HD"}]
+    assert client.get("/api/arr/profiles", params={"kind": "sonarr", "id": "missing"}).status_code == 404
+    probe = client.post("/api/arr/probe", json={"kind": "sonarr", "url": f"http://127.0.0.1:{arr_ports['Sonarr']}", "api_key": "k"}).json()
+    assert [p["name"] for p in probe["profiles"]] == ["HD-1080p", "Ultra-HD"]
+
+    # save 4K-removal settings on the HD instance, add a 4K instance pointing at the same fake
+    cfg = json.loads(json.dumps(got))
+    cfg["sonarr_instances"][0].update(uhd_profile_ids=["2"], fallback_profile_id="1")
+    cfg["sonarr_instances"].append({"id": "s4k", "name": "Sonarr 4K", "is_4k": True, "api_key": "k",
+                                    "url": f"http://127.0.0.1:{arr_ports['Sonarr']}", "path_mappings": []})
+    stored = client.put("/api/settings", json=cfg).json()["settings"]
+    assert stored["sonarr_instances"][0]["uhd_profile_ids"] == [2]
+    assert stored["sonarr_instances"][0]["fallback_profile_id"] == 1
+    try:
+        # deleting from the 4K instance: the HD copy is on Ultra-HD (a 4K profile) with fallback HD-1080p
+        m = client.get("/api/arr/counterparts", params={"kind": "sonarr", "instance": "Sonarr 4K", "id": 7}).json()["matches"][0]
+        assert (m["instance"], m["profile_name"], m["profile_is_4k"], m["fallback_profile_id"]) == ("Sonarr", "Ultra-HD", True, 1)
+        CALLS.clear()
+        r = client.post("/api/arr/set-profile", json={"kind": "sonarr", "instance": "Sonarr", "id": 7, "profile_id": 1}).json()
+        assert r["ok"] and r["detail"] == "profile Ultra-HD → HD-1080p"
+        put = next(b for _, meth, path, _, b in CALLS if meth == "PUT" and path == "/api/v3/series/7")
+        assert put["qualityProfileId"] == 1 and put["title"] == "Big Show"      # full series sent back
+        assert client.post("/api/arr/set-profile", json={"kind": "sonarr", "instance": "Sonarr", "id": 7,
+                                                         "profile_id": 99}).status_code == 502
+        # Radarr too
+        r = client.post("/api/arr/set-profile", json={"kind": "radarr", "instance": "Radarr", "id": 1, "profile_id": 1}).json()
+        assert r["detail"] == "profile Ultra-HD → HD-1080p"
+    finally:
+        client.put("/api/settings", json=got)
+
+
+def test_4k_profile_detection_by_name():
+    from app import arr
+    inst = {"uhd_profile_ids": []}
+    assert arr.is_4k_profile(inst, {"id": 5, "name": "Ultra-HD"}) is True    # Sonarr's default 4K profile
+    assert arr.is_4k_profile(inst, {"id": 5, "name": "HD-1080p"}) is False
+    assert arr.is_4k_profile(inst, {"id": 5, "name": "UHD Remux"}) is True
+    assert arr.is_4k_profile(inst, {"id": 5, "name": "2160p"}) is True
+    assert arr.is_4k_profile({"uhd_profile_ids": [5]}, {"id": 5, "name": "Anything"}) is True

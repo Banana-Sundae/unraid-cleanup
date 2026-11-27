@@ -196,61 +196,77 @@ def scan_duplicates(cfg: dict, progress, media: str, cross_library: bool = False
                 key = (("" if cross_library else root), _normalize_title(show) if cross_library else show, code)
                 label = f"{show} — {code}" if show else code
                 series_dir = os.path.join(root, show) if show else None
+                episode = (int(m.group(1)), int(m.group(2)))
             else:
                 if len(parts) > 2:
                     continue  # extras / featurettes subfolders inside a movie folder
                 folder = parts[0] if len(parts) == 2 else os.path.splitext(parts[0])[0]
                 key = (("" if cross_library else root), _normalize_title(folder))
                 label = folder
-                series_dir = None
+                series_dir = os.path.join(root, parts[0]) if len(parts) == 2 else None
+                episode = None
 
             info = _file_info(path, root)
             if info:
                 info["_series_dir"] = series_dir
-                g = groups.setdefault(key, {"label": label, "files": []})
+                g = groups.setdefault(key, {"label": label, "files": [], "episode": episode})
                 g["files"].append(info)
 
     dupes = [g for g in groups.values() if len(g["files"]) > 1]
     progress(f"found {len(dupes)} duplicate groups, checking *arr…")
 
-    # Which copy does Sonarr/Radarr actually track? (the other is usually an orphan)
-    tracked: set[str] = set()
+    # Which Sonarr/Radarr instance manages each file, and which copy does it track?
+    # (the untracked copy is usually the stray). Kept per file because in cross-library
+    # mode the copies can belong to different instances (e.g. HD and 4K).
+    kind = "sonarr" if media == "tv" else "radarr"
     arr_checked = False
-    if media == "tv" and cfg.get("sonarr_instances") and dupes:
-        index = arr.SeriesIndex(cfg)
+    if cfg.get(f"{kind}_instances") and dupes:
+        index = arr.SeriesIndex(cfg) if kind == "sonarr" else arr.ArrIndex(cfg, "radarr")
         warnings += index.errors
-        arr_checked = not index.errors
+        arr_checked = index.ok
         for g in dupes:
             for f in g["files"]:
                 entry = index.lookup(f["_series_dir"]) if f["_series_dir"] else None
-                if entry:
-                    try:
-                        tracked |= index.tracked_files(entry)
-                    except arr.ArrError as e:
-                        warnings.append(str(e))
-    elif media == "movies" and cfg.get("radarr_instances") and dupes:
-        errs: list[str] = []
-        tracked = arr.radarr_tracked_files(cfg, errs)
-        warnings += errs
-        arr_checked = not errs
+                f["arr"] = None
+                f["tracked"] = False if arr_checked else None
+                if not entry:
+                    continue
+                f["arr"] = {"kind": kind, "instance": entry["inst"]["name"], "id": entry["item"]["id"],
+                            "title": entry["item"].get("title"), "is_4k": bool(entry["inst"].get("is_4k"))}
+                try:
+                    if kind == "sonarr":
+                        f["tracked"] = f["path"] in index.tracked_files(entry)
+                    else:
+                        mf = entry["item"].get("movieFile") or {}
+                        f["tracked"] = bool(mf.get("path")) and \
+                            arr.remote_to_local(mf["path"], entry["inst"]) == f["path"]
+                except arr.ArrError as e:
+                    warnings.append(str(e))
 
     items, out_groups = [], []
     for g in sorted(dupes, key=lambda g: g["label"].lower()):
         best = max(g["files"], key=lambda f: f["_rank"])
-        ids = []
+        ids, targets = [], {}
         for f in sorted(g["files"], key=lambda f: f["_rank"], reverse=True):
             f["id"] = str(len(items))
             f["best"] = f is best
-            f["tracked"] = (f["path"] in tracked) if arr_checked else None
+            f.setdefault("tracked", None)
+            f.setdefault("arr", None)
+            if f["arr"]:
+                targets[(f["arr"]["instance"], f["arr"]["id"])] = f["arr"]
             for k in ("_rank", "_series_dir"):
                 f.pop(k, None)
             items.append(f)
             ids.append(f["id"])
         out_groups.append({
+            "id": str(len(out_groups)),
             "label": g["label"],
             "file_ids": ids,
             "multipart": all(MULTIPART_RE.search(f["name"]) for f in g["files"]),
             "reclaimable": sum(f["size"] for f in g["files"]) - best["size"],
+            "season": g["episode"][0] if g["episode"] else None,
+            "episode": g["episode"][1] if g["episode"] else None,
+            "arr_targets": list(targets.values()),
         })
 
     return {

@@ -295,3 +295,28 @@ def probe(kind: str, url: str, api_key: str, is_4k: bool, cfg: dict) -> dict:
             for r in roots if r.get("path")
         ],
     }
+
+
+# ---------- follow-ups after deleting duplicates ----------
+
+def rescan(inst: dict, kind: str, item_id: int):
+    """Ask Sonarr/Radarr to rescan a series/movie folder so it picks up the remaining file."""
+    if kind == "sonarr":
+        request(inst, "POST", "/command", body={"name": "RescanSeries", "seriesId": int(item_id)})
+    else:
+        request(inst, "POST", "/command", body={"name": "RescanMovie", "movieId": int(item_id)})
+
+
+def unmonitor(inst: dict, kind: str, item_id: int, season: int | None = None, episode: int | None = None) -> str:
+    """Stop Sonarr/Radarr grabbing this again: one episode in Sonarr, the movie in Radarr."""
+    if kind == "radarr":
+        request(inst, "PUT", "/movie/editor", body={"movieIds": [int(item_id)], "monitored": False})
+        return "movie unmonitored"
+    if season is None or episode is None:
+        raise ArrError(f"{inst['name']}: no episode number to unmonitor")
+    eps = request(inst, "GET", "/episode", {"seriesId": int(item_id), "seasonNumber": int(season)}) or []
+    ids = [e["id"] for e in eps if e.get("episodeNumber") == int(episode)]
+    if not ids:
+        raise ArrError(f"{inst['name']}: S{int(season):02d}E{int(episode):02d} not found in the series")
+    request(inst, "PUT", "/episode/monitor", body={"episodeIds": ids, "monitored": False})
+    return f"S{int(season):02d}E{int(episode):02d} unmonitored"

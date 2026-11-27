@@ -238,3 +238,18 @@ details.kept { margin-top: 18px; }
 details.kept summary { cursor: pointer; color: var(--muted); padding: 6px 0; }
 details.kept table { margin-top: 6px; }
 .nowrap { white-space: nowrap; }
+.group-actions { display: flex; gap: 10px; align-items: center; }
+
+/* ---------------- disk usage browser ---------------- */
+.segmented { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.segmented button { border: 0; border-radius: 0; background: var(--panel2); color: var(--muted); }
+.segmented button.active { background: var(--accent); color: #111; font-weight: 600; }
+.crumbs { font-size: 13px; margin: 8px 0; word-break: break-all; }
+.crumbs a { color: var(--info); text-decoration: none; }
+.crumbs span { color: var(--text); font-weight: 600; }
+table.du td { padding: 4px 10px; }
+table.du .name a { color: var(--text); text-decoration: none; }
+table.du .name a:hover { color: var(--accent); text-decoration: underline; }
+.bar-cell { width: 22%; min-width: 120px; vertical-align: middle !important; }
+.bar { height: 10px; background: var(--panel2); border-radius: 5px; overflow: hidden; }
+.bar span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), #ffb26b); border-radius: 5px; }

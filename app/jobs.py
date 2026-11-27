@@ -31,7 +31,10 @@ class Job:
              "progress": self.progress, "error": self.error, "started": self.started,
              "finished": self.finished}
         if with_result:
-            d["result"] = self.result
+            r = self.result
+            if isinstance(r, dict):  # keys starting with "_" stay server-side (e.g. the disk-usage tree)
+                r = {k: v for k, v in r.items() if not k.startswith("_")}
+            d["result"] = r
         return d
 
 
@@ -57,6 +60,10 @@ def start(kind: str, params: dict, fn) -> Job:
 
 def get(job_id: str) -> Job | None:
     return _JOBS.get(job_id)
+
+
+def all_of(kind: str) -> list[Job]:
+    return [j for j in list(_JOBS.values()) if j.kind == kind]
 
 
 def latest(kind: str) -> Job | None:

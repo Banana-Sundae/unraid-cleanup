@@ -69,7 +69,12 @@ class FakeArr(BaseHTTPRequestHandler):
         if p == "/api/v3/episodefile":
             return self._send(EPFILES)
         if p == "/api/v3/episode":
-            return self._send([{"id": 500}, {"id": 501}])
+            return self._send([{"id": 500, "seasonNumber": 1, "episodeNumber": 1},
+                               {"id": 501, "seasonNumber": 1, "episodeNumber": 2}])
+        if p == "/api/v3/command" and method == "POST":
+            return self._send({"id": 1, "name": body.get("name"), "status": "queued"})
+        if self.server.name == "Radarr" and p == "/api/v3/movie/editor" and method == "PUT":
+            return self._send(None)
         if p in ("/api/v3/episode/monitor", "/api/v3/episodefile/bulk"):
             return self._send(None)
         return self._send({"error": "nope"}, 404)
@@ -82,6 +87,9 @@ class FakeArr(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self._route("DELETE")
+
+    def do_POST(self):
+        self._route("POST")
 
 
 @pytest.fixture(scope="module")
@@ -545,3 +553,95 @@ def test_age_ignores_folder_timestamps(tmp_path):
     empty = tmp_path / "Empty"
     empty.mkdir()
     assert fsops.tree_stats(str(empty))["newest_mtime"] > time.time() - 60
+
+
+# ================================================================== duplicate follow-ups in Sonarr/Radarr
+def test_dupe_delete_rescans_and_unmonitors(client):
+    j = scan(client, "dupes_tv")
+    g = next(g for g in j["result"]["groups"] if g["label"].endswith("S01E01"))
+    assert g["arr_targets"] == [{"kind": "sonarr", "instance": "Sonarr", "id": 7, "title": "Big Show", "is_4k": False}]
+    assert (g["season"], g["episode"]) == (1, 1)
+    files = {f["id"]: f for f in j["result"]["items"]}
+    stray = next(files[i] for i in g["file_ids"] if files[i]["tracked"] is False)
+    assert stray["arr"]["id"] == 7
+
+    CALLS.clear()
+    r = client.post("/api/delete", json={"job_id": j["id"], "item_ids": [stray["id"]],
+                                         "rescan": True, "unmonitor": True}).json()
+    assert r["results"][0]["ok"] and all(x["ok"] for x in r["arr_results"]) and len(r["arr_results"]) == 2
+    calls = [(m, path, b) for _, m, path, _, b in CALLS]
+    assert ("PUT", "/api/v3/episode/monitor", {"episodeIds": [500], "monitored": False}) in calls
+    assert ("POST", "/api/v3/command", {"name": "RescanSeries", "seriesId": 7}) in calls
+    assert client.get(f"/api/jobs/{j['id']}").json()["result"]["groups"][int(g["id"])]["unmonitored"] is True
+
+    # a plain delete (no options) changes nothing in Sonarr
+    mk(os.path.join(os.path.dirname(stray["path"]), "Big Show (2010) - S01E01 - Pilot [SDTV-480p].mkv"), GB)
+    j2 = scan(client, "dupes_tv")
+    g2 = next(g for g in j2["result"]["groups"] if g["label"].endswith("S01E01"))
+    sd = next(f for f in j2["result"]["items"] if f["id"] in g2["file_ids"] and "480p" in f["name"])
+    CALLS.clear()
+    r = client.post("/api/delete", json={"job_id": j2["id"], "item_ids": [sd["id"]]}).json()
+    assert r["results"][0]["ok"] and r["arr_results"] == [] and CALLS == []
+
+
+def test_dupe_group_unmonitor_movie(client, env):
+    mk(env["D"]("media/movies/Movie (2020)/Movie (2020) [WEBDL-480p].mkv"), GB)
+    j = scan(client, "dupes_movies")
+    g = next(g for g in j["result"]["groups"] if g["label"] == "Movie (2020)")
+    assert g["arr_targets"][0]["kind"] == "radarr" and g["arr_targets"][0]["id"] == 1
+    CALLS.clear()
+    r = client.post("/api/dupes/unmonitor", json={"job_id": j["id"], "group_ids": [g["id"]]}).json()
+    assert r["arr_results"][0]["ok"]
+    assert ("PUT", "/api/v3/movie/editor", {"movieIds": [1], "monitored": False}) in [(m, p, b) for _, m, p, _, b in CALLS]
+    # files untouched by unmonitor
+    assert os.path.exists(env["D"]("media/movies/Movie (2020)/Movie (2020) [WEBDL-480p].mkv"))
+
+
+# ================================================================== disk usage browser
+def test_disk_usage_tree(client, env, monkeypatch):
+    import app.main as main
+    D = env["D"]
+    root = os.path.realpath(D(""))
+    monkeypatch.setattr(main, "BROWSE_ROOT", root)
+    mk(D("torrents/complete/tree-del.mkv"), 3 * GB, 30)
+    mk(D("other/not-allowed.bin"), GB)
+
+    assert client.post("/api/scan/tree", json={"path": "/"}).status_code == 400
+    j = scan(client, "tree", path=root)
+    assert "_tree" not in j["result"]                       # whole tree never sent to the browser
+    top = client.get(f"/api/tree/{j['id']}", params={"path": root}).json()
+    names = [e["name"] for e in top["entries"]]
+    assert names[0] == "media" and top["parent"] is None
+    assert [e["size"] for e in top["entries"]] == sorted((e["size"] for e in top["entries"]), reverse=True)
+    assert top["size"] == sum(e["size"] for e in top["entries"])
+
+    # hardlinked torrent + library copy counted once in the total
+    linked = os.path.getsize(D("torrents/complete/Linked.Movie/linked.mkv"))
+    on_disk = 0
+    seen = set()
+    for dp, _, fs in os.walk(root):
+        for f in fs:
+            st = os.lstat(os.path.join(dp, f))
+            if (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                on_disk += st.st_size
+    assert top["size"] == on_disk and linked > 0
+
+    sub = client.get(f"/api/tree/{j['id']}", params={"path": os.path.join(root, "torrents/complete")}).json()
+    item = next(e for e in sub["entries"] if e["name"] == "tree-del.mkv")
+    assert item["type"] == "file" and item["deletable"] and sub["parent"] == os.path.join(root, "torrents")
+    other = client.get(f"/api/tree/{j['id']}", params={"path": os.path.join(root, "other")}).json()
+    assert other["entries"][0]["deletable"] is False
+    assert client.post("/api/tree/delete", json={"job_id": j["id"], "path": other["entries"][0]["path"]}).status_code == 403
+    assert client.get(f"/api/tree/{j['id']}", params={"path": "/etc"}).status_code == 404
+
+    r = client.post("/api/tree/delete", json={"job_id": j["id"], "path": item["path"]}).json()
+    assert r["ok"] and r["freed"] == 3 * GB and "moved to" in r["detail"]
+    after = client.get(f"/api/tree/{j['id']}", params={"path": root}).json()
+    assert after["size"] == top["size"] - 3 * GB
+    assert not os.path.exists(D("torrents/complete/tree-del.mkv"))
+
+    # a second scan frees the first tree from memory
+    j2 = scan(client, "tree", path=root)
+    assert client.get(f"/api/tree/{j['id']}").status_code == 404
+    assert client.get(f"/api/tree/{j2['id']}").status_code == 200

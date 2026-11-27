@@ -65,13 +65,18 @@ function confirmDialog(title, html, okLabel = "Confirm", danger = true) {
   });
 }
 
-async function deleteFromJob(job, ids, statusEl) {
-  const res = await api("/api/delete", { method: "POST", body: { job_id: job.id, item_ids: ids } });
+async function deleteFromJob(job, ids, statusEl, extra = {}) {
+  const res = await api("/api/delete", { method: "POST", body: { job_id: job.id, item_ids: ids, ...extra } });
   const failed = res.results.filter((r) => !r.ok);
   const okIds = new Set(res.results.filter((r) => r.ok).map((r) => r.id));
   for (const it of job.result.items) if (okIds.has(it.id)) it.deleted = true;
+  const arrFailed = (res.arr_results || []).filter((r) => !r.ok);
   setStatus(statusEl, `Removed ${okIds.size} item(s), ~${fmt(res.freed_estimate)} freed` +
     (failed.length ? ` — ${failed.length} failed: ${failed.map((f) => f.detail).join("; ")}` : ""), failed.length > 0);
+  if ((res.arr_results || []).length) {
+    toast(res.arr_results.map((r) => `${r.ok ? "✔" : "✖"} ${r.detail}`).join("\n"), arrFailed.length > 0);
+  }
+  return res;
 }
 
 // ---------------------------------------------------------------- routing
@@ -229,6 +234,8 @@ $("#t-delete").addEventListener("click", async () => {
 
 // ================================================================= DUPES
 let dJob = null;
+const ARR_NAME = { sonarr: "Sonarr", radarr: "Radarr" };
+const D_OPTS_KEY = "uc.dupeDeleteOpts";
 $("#d-scan").addEventListener("click", async () => {
   const job = await runScan($("#d-media").value, { cross_library: $("#d-cross").checked }, $("#d-status"), $("#d-scan"));
   if (job) { dJob = job; renderDupes(); }
@@ -244,8 +251,12 @@ function renderDupes() {
   if (!groups.length) { $("#d-results").innerHTML = `<p class="muted">No duplicates found. 🎉</p>`; $("#d-actions").hidden = true; return; }
   $("#d-results").innerHTML = groups.map((g, gi) => `
     <div class="group" data-g="${gi}">
-      <h4><span>${esc(g.label)} ${g.multipart ? `<span class="badge bad" title="Filenames look like CD1/CD2 parts — probably NOT duplicates">multi-part?</span>` : ""}</span>
-        <span class="muted">reclaim ${fmt(g.reclaimable)}</span></h4>
+      <h4><span>${esc(g.label)} ${g.multipart ? `<span class="badge bad" title="Filenames look like CD1/CD2 parts — probably NOT duplicates">multi-part?</span>` : ""}
+          ${(g.arr_targets || []).map((t) => `<span class="badge${t.is_4k ? " k4" : ""}" title="Managed by ${ARR_NAME[t.kind]}">${esc(t.instance)}</span>`).join("")}
+          ${g.unmonitored ? `<span class="badge">unmonitored</span>` : ""}</span>
+        <span class="group-actions"><span class="muted">reclaim ${fmt(g.reclaimable)}</span>
+          ${(g.arr_targets || []).length && !g.unmonitored ? `<button class="small-btn d-unmon" data-g="${g.id}"
+            title="Unmonitor this ${summary.media === "tv" ? "episode in Sonarr" : "movie in Radarr"} so it isn't downloaded again">Unmonitor</button>` : ""}</span></h4>
       <table><tbody>${g.file_ids.map((id) => { const f = byId[id]; return `
         <tr class="${f.deleted ? "deleted" : ""}">
           <td style="width:28px"><input type="checkbox" class="d-sel" value="${f.id}" data-g="${gi}" ${f.deleted ? "disabled" : ""}></td>
@@ -259,6 +270,7 @@ function renderDupes() {
           <td class="num muted">${new Date(f.mtime * 1000).toLocaleDateString()}</td></tr>`; }).join("")}
       </tbody></table></div>`).join("");
   $$(".d-sel").forEach((c) => c.addEventListener("change", dSel));
+  $$(".d-unmon").forEach((b) => b.addEventListener("click", () => dUnmonitor(groups.find((g) => g.id === b.dataset.g))));
   $("#d-actions").hidden = false;
   dSel();
 }
@@ -297,21 +309,54 @@ $("#d-delete").addEventListener("click", async () => {
   const s = dSelected();
   const selIds = new Set(s.map((x) => x.id));
   const byId = Object.fromEntries(dJob.result.items.map((i) => [i.id, i]));
-  const wiped = dJob.result.groups.filter((g) => g.file_ids.every((id) => selIds.has(id) || byId[id].deleted));
-  const ok = await confirmDialog(`Delete ${s.length} duplicate file(s)?`,
+  const touched = dJob.result.groups.filter((g) => g.file_ids.some((id) => selIds.has(id)));
+  const wiped = touched.filter((g) => g.file_ids.every((id) => selIds.has(id) || byId[id].deleted));
+  const managed = touched.some((g) => (g.arr_targets || []).length);
+  const app = dJob.result.summary.media === "tv" ? "Sonarr" : "Radarr";
+  const what = dJob.result.summary.media === "tv" ? "episodes" : "movies";
+  const deletingTracked = s.some((f) => f.tracked === true);
+  const opts = JSON.parse(localStorage.getItem(D_OPTS_KEY) || '{"rescan":true,"unmonitor":false}');
+  const body = await confirmDialog(`Delete ${s.length} duplicate file(s)?`,
     `${wiped.length ? `<div class="warn">⚠ Every copy would be removed for: ${wiped.map((g) => esc(g.label)).join(", ")}</div>` : ""}
      <p>${INFO.trash_dir ? `Files will be moved to <code>${esc(INFO.trash_dir)}</code>.` : "<b>This permanently deletes them.</b>"}
        Total ${fmt(s.reduce((a, x) => a + x.size, 0))}.</p>
-     <ul>${s.map((x) => `<li>${esc(x.name)} — ${fmt(x.size)}</li>`).join("")}</ul>`, "Delete");
-  if (!ok) return;
-  try { await deleteFromJob(dJob, s.map((x) => x.id), $("#d-status")); } catch (e) { setStatus($("#d-status"), e.message, true); }
+     <ul>${s.map((x) => `<li>${esc(x.name)} — ${fmt(x.size)}${x.tracked ? ` <b>(the copy ${app} tracks)</b>` : ""}</li>`).join("")}</ul>
+     ${managed ? `
+       <label><input type="checkbox" id="o-rescan" ${opts.rescan ? "checked" : ""}> Rescan in ${app} afterwards so it picks up the remaining file</label>
+       ${deletingTracked ? `<div class="hint">You're deleting a copy ${app} tracks — a rescan lets it register the copy that's left.</div>` : ""}
+       <label><input type="checkbox" id="o-unmon" ${opts.unmonitor ? "checked" : ""}> Unmonitor these ${what} in ${app} so duplicates aren't downloaded again</label>`
+       : `<p class="muted small">None of these are matched to ${app}, so there's nothing to rescan or unmonitor.</p>`}`, "Delete");
+  if (!body) return;
+  const extra = managed ? { rescan: $("#o-rescan", body).checked, unmonitor: $("#o-unmon", body).checked } : {};
+  if (managed) localStorage.setItem(D_OPTS_KEY, JSON.stringify(extra));
+  try {
+    const res = await deleteFromJob(dJob, s.map((x) => x.id), $("#d-status"), extra);
+    if (extra.unmonitor && (res.arr_results || []).some((r) => r.ok)) touched.forEach((g) => (g.unmonitored = true));
+  } catch (e) { setStatus($("#d-status"), e.message, true); }
   renderDupes();
 });
+
+async function dUnmonitor(g) {
+  const app = dJob.result.summary.media === "tv" ? "Sonarr" : "Radarr";
+  const thing = dJob.result.summary.media === "tv" ? "this episode" : "this movie";
+  const ok = await confirmDialog(`Unmonitor ${g.label}?`,
+    `<p>${app} will stop searching for and upgrading ${thing}, so it won't download another copy.
+      Files stay where they are. You can re-monitor it in ${app} at any time.</p>
+     <p class="muted small">${g.arr_targets.map((t) => esc(t.instance)).join(", ")}</p>`, "Unmonitor", false);
+  if (!ok) return;
+  try {
+    const res = await api("/api/dupes/unmonitor", { method: "POST", body: { job_id: dJob.id, group_ids: [g.id] } });
+    const bad = res.arr_results.filter((r) => !r.ok);
+    toast(res.arr_results.map((r) => `${r.ok ? "✔" : "✖"} ${r.detail}`).join("\n"), bad.length > 0);
+    if (res.arr_results.some((r) => r.ok)) g.unmonitored = true;
+  } catch (e) { setStatus($("#d-status"), e.message, true); }
+  renderDupes();
+}
 
 // ================================================================= LARGE FOLDERS
 let lJob = null;
 const L_MEDIA_KEY = "uc.largeMedia";
-const ARR_LABEL = { sonarr: "Sonarr", radarr: "Radarr" };
+const ARR_LABEL = ARR_NAME;
 
 (function initLargeMedia() {
   const saved = JSON.parse(localStorage.getItem(L_MEDIA_KEY) || '["tv","movies"]');
@@ -363,7 +408,7 @@ function renderLarge() {
         : `<span class="badge orphan">not in ${appName}</span>`;
       const actions = (a && !it.removed
         ? `<button class="danger small-btn l-del" data-id="${it.id}">Delete in ${ARR_LABEL[a.kind]}…</button> ` : "") +
-        `<button class="small-btn l-ncdu" data-path="${esc(it.path)}" title="Browse this folder in ncdu">ncdu</button>`;
+        `<button class="small-btn l-ncdu" data-path="${esc(it.path)}" title="See what's taking the space in this folder">Explore</button>`;
       const seasons = it.media !== "tv" ? "" : it.seasons.map((se) => {
         const ss = a && se.number != null ? (a.seasons || {})[String(se.number)] : null;
         const canDel = a && se.number != null && ss && !it.removed && !se.removed;
@@ -391,11 +436,7 @@ function renderLarge() {
   }));
   $$(".l-del").forEach((b) => b.addEventListener("click", () => arrDelete(byId[b.dataset.id])));
   $$(".l-sdel").forEach((b) => b.addEventListener("click", () => sonarrDeleteSeason(byId[b.dataset.id], Number(b.dataset.season))));
-  $$(".l-ncdu").forEach((b) => b.addEventListener("click", () => {
-    $("#n-path").value = b.dataset.path;
-    location.hash = "#/ncdu";
-    $("#n-open").click();
-  }));
+  $$(".l-ncdu").forEach((b) => b.addEventListener("click", () => window.exploreFolder(b.dataset.path)));
 }
 
 async function arrDelete(it) {
@@ -434,7 +475,7 @@ async function sonarrDeleteSeason(it, season) {
   renderLarge();
 }
 
-// ================================================================= NCDU
+// ================================================================= DISK USAGE
 function ncduUrl(path) {
   return path ? `/ncdu/?arg=${encodeURIComponent(path)}` : "/ncdu/";
 }
@@ -443,6 +484,92 @@ $("#n-open").addEventListener("click", () => {
   $("#n-frame").src = url;
   $("#n-popout").href = url;
 });
+
+function setDuMode(mode) {
+  const term = mode === "term";
+  $("#n-mode-term").classList.toggle("active", term);
+  $("#n-mode-tree").classList.toggle("active", !term);
+  $("#n-term-view").hidden = !term;
+  $("#n-tree-view").hidden = term;
+  localStorage.setItem("uc.duMode", mode);
+}
+$("#n-mode-tree").addEventListener("click", () => setDuMode("tree"));
+$("#n-mode-term").addEventListener("click", () => setDuMode("term"));
+setDuMode(localStorage.getItem("uc.duMode") || "tree");
+
+let uJob = null, uPath = null;
+
+async function duScan(path) {
+  if (path) $("#n-path").value = path;
+  const job = await runScan("tree", { path: $("#n-path").value.trim() }, $("#u-status"), $("#u-scan"));
+  if (job) { uJob = job; $("#n-path").value = job.result.root; await duShow(job.result.root); }
+}
+$("#u-scan").addEventListener("click", () => duScan());
+window.exploreFolder = (path) => { location.hash = "#/ncdu"; setDuMode("tree"); duScan(path); };
+
+function ago(ts) {
+  const m = Math.round((Date.now() / 1000 - ts) / 60);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+}
+
+async function duShow(path) {
+  let d;
+  try { d = await api(`/api/tree/${uJob.id}?path=${encodeURIComponent(path)}`); }
+  catch (e) { setStatus($("#u-status"), e.message, true); return; }
+  uPath = d.path;
+  const r = uJob.result;
+  $("#u-summary").innerHTML = stat("scanned folder", fmt(r.size)) + stat("files", r.files.toLocaleString()) +
+    stat("folders", r.dirs.toLocaleString()) + stat("scanned", `${ago(d.scanned_at)} · ${r.seconds}s`);
+  // breadcrumbs from the scan root down
+  const rel = d.path === d.root ? [] : d.path.slice(d.root.length + 1).split("/");
+  const crumbs = [{ name: d.root, path: d.root }];
+  rel.forEach((part, i) => crumbs.push({ name: part, path: `${d.root}/${rel.slice(0, i + 1).join("/")}` }));
+  $("#u-crumbs").innerHTML = crumbs.map((c, i) => i === crumbs.length - 1
+    ? `<span>${esc(c.name)}</span>` : `<a href="#" data-path="${esc(c.path)}">${esc(c.name)}</a>`).join(" / ");
+  $$("#u-crumbs a").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); duShow(a.dataset.path); }));
+
+  const max = d.entries.length ? d.entries[0].size || 1 : 1;
+  const rows = d.entries.map((e) => {
+    const pct = d.size ? (e.size / d.size) * 100 : 0;
+    const icon = e.type === "dir" ? "📁" : "📄";
+    const name = e.type === "dir"
+      ? `<a href="#" class="u-open" data-path="${esc(e.path)}">${esc(e.name)}</a>${e.error ? ` <span class="badge bad" title="Couldn't read this folder">unreadable</span>` : ""}`
+      : `${esc(e.name)}${e.hardlinked ? ` <span class="badge link" title="Hardlinked — counted once">hardlinked</span>` : ""}`;
+    return `<tr>
+      <td class="num">${fmt(e.size)}</td>
+      <td class="bar-cell"><div class="bar"><span style="width:${Math.max(0.5, (e.size / max) * 100).toFixed(1)}%"></span></div></td>
+      <td class="num muted">${pct.toFixed(1)}%</td>
+      <td class="name">${icon} ${name}</td>
+      <td class="num muted">${e.type === "dir" ? e.files.toLocaleString() : ""}</td>
+      <td class="nowrap">${e.deletable ? `<button class="icon-btn u-del" data-path="${esc(e.path)}" data-size="${e.size}" title="Delete">🗑</button>` : ""}</td>
+    </tr>`;
+  }).join("");
+  $("#u-results").innerHTML = `<table class="sticky-head du"><thead><tr><th class="num">Size</th><th></th><th class="num">%</th>
+      <th>Name</th><th class="num">Files</th><th></th></tr></thead><tbody>
+    ${d.parent ? `<tr><td></td><td></td><td></td><td class="name"><a href="#" class="u-open" data-path="${esc(d.parent)}">⬑ ..</a></td><td></td><td></td></tr>` : ""}
+    ${rows || `<tr><td colspan="6" class="muted">Empty folder.</td></tr>`}</tbody></table>
+    ${d.truncated ? `<p class="muted small">${d.truncated} smaller items not shown.</p>` : ""}
+    ${d.files_not_listed > 0 ? `<p class="muted small">${d.files_not_listed.toLocaleString()} smaller files in this folder aren't listed individually (they're included in the totals).</p>` : ""}`;
+  $$(".u-open").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); duShow(a.dataset.path); }));
+  $$(".u-del").forEach((b) => b.addEventListener("click", () => duDelete(b.dataset.path, Number(b.dataset.size))));
+}
+
+async function duDelete(path, size) {
+  const inTrash = INFO.trash_dir && (path === INFO.trash_dir || path.startsWith(INFO.trash_dir.replace(/\/$/, "") + "/"));
+  const ok = await confirmDialog(`Delete ${baseName(path)}?`,
+    `<p><code>${esc(path)}</code> — ${fmt(size)}</p>
+     <p>${inTrash ? "<b>It's in the trash folder, so this deletes it permanently.</b>"
+       : INFO.trash_dir ? `It will be moved to <code>${esc(INFO.trash_dir)}</code>.` : "<b>This permanently deletes it.</b>"}</p>
+     <p class="muted small">If Sonarr or Radarr manages this, deleting it from the Large folders page keeps them in sync instead.</p>`, "Delete");
+  if (!ok) return;
+  try {
+    const r = await api("/api/tree/delete", { method: "POST", body: { job_id: uJob.id, path } });
+    const j = await api(`/api/jobs/${uJob.id}`);
+    uJob.result = j.result;
+    setStatus($("#u-status"), `${r.detail.startsWith("moved") ? "Moved to trash" : "Deleted"}: ${baseName(path)} (${fmt(r.freed)})`);
+  } catch (e) { setStatus($("#u-status"), e.message, true); }
+  duShow(uPath);
+}
 
 // ================================================================= SETTINGS (shared)
 async function loadSettings() {
@@ -499,6 +626,8 @@ async function restore() {
     const j = await api(`/api/jobs/latest/${kind}`).catch(() => null);
     if (j && j.status === "done" && (!dJob || j.started > dJob.started)) dJob = j;
   }
+  const tj = await api("/api/jobs/latest/tree").catch(() => null);
+  if (tj && tj.status === "done") { uJob = tj; $("#n-path").value = tj.result.root; duShow(tj.result.root); }
   if (dJob) { $("#d-media").value = dJob.kind; $("#d-cross").checked = !!dJob.params.cross_library; renderDupes(); }
 }
 

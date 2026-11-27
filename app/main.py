@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import arr, auth, config, fsops, jobs, scanners
+from . import arr, auth, config, fsops, jobs, scanners, tree
 
 app = FastAPI(title="Unraid Cleanup", docs_url=None, redoc_url=None, openapi_url=None)
 STATIC = Path(__file__).parent / "static"
@@ -285,6 +285,7 @@ class ScanReq(BaseModel):
     cross_library: bool = False
     folders: list[str] | None = None
     media: list[str] | None = None
+    path: str | None = None
 
 
 SCANS = {
@@ -292,6 +293,7 @@ SCANS = {
     "dupes_tv": lambda cfg, p, r: scanners.scan_duplicates(cfg, p, "tv", r.cross_library),
     "dupes_movies": lambda cfg, p, r: scanners.scan_duplicates(cfg, p, "movies", r.cross_library),
     "large": lambda cfg, p, r: scanners.scan_large(cfg, p, r.min_gb, r.media),
+    "tree": lambda cfg, p, r: tree.scan_tree(r.path, p),
 }
 
 
@@ -299,6 +301,11 @@ SCANS = {
 def start_scan(kind: str, req: ScanReq):
     if kind not in SCANS:
         raise HTTPException(404, "unknown scan")
+    if kind == "tree":
+        req.path = _inside_browse_root(req.path or config.load()["ncdu_default_path"] or BROWSE_ROOT)
+        for old in jobs.all_of("tree"):   # one tree in memory at a time
+            if isinstance(old.result, dict):
+                old.result.pop("_tree", None)
     cfg = config.load()
     job = jobs.start(kind, req.model_dump(), lambda progress: SCANS[kind](cfg, progress, req))
     return {"job_id": job.id}
@@ -323,6 +330,59 @@ def latest_job(kind: str):
 class DeleteReq(BaseModel):
     job_id: str
     item_ids: list[str]
+    rescan: bool = False      # duplicates: rescan the series/movie in Sonarr/Radarr afterwards
+    unmonitor: bool = False   # duplicates: unmonitor the episode/movie so it isn't grabbed again
+
+
+class UnmonitorReq(BaseModel):
+    job_id: str
+    group_ids: list[str]
+
+
+def _arr_followups(cfg: dict, groups: list[dict], rescan: bool, unmonitor: bool) -> list[dict]:
+    """Rescan and/or unmonitor in every Sonarr/Radarr instance that manages these duplicate groups."""
+    out, done = [], set()
+    for g in groups:
+        for t in g.get("arr_targets", []):
+            try:
+                inst = arr.find_instance(cfg, t["kind"], t["instance"])
+            except arr.ArrError as e:
+                out.append({"ok": False, "detail": str(e)})
+                continue
+            label = f"{t['instance']}: {t.get('title') or t['id']}"
+            if unmonitor:
+                key = ("unmon", t["instance"], t["id"], g.get("season"), g.get("episode"))
+                if key not in done:
+                    done.add(key)
+                    try:
+                        what = arr.unmonitor(inst, t["kind"], t["id"], g.get("season"), g.get("episode"))
+                        fsops.log(f"{t['kind']}[{t['instance']}] {t.get('title')}: {what}")
+                        out.append({"ok": True, "detail": f"{label} — {what}"})
+                    except arr.ArrError as e:
+                        out.append({"ok": False, "detail": str(e)})
+            if rescan and ("rescan", t["instance"], t["id"]) not in done:
+                done.add(("rescan", t["instance"], t["id"]))
+                try:
+                    arr.rescan(inst, t["kind"], t["id"])
+                    out.append({"ok": True, "detail": f"{label} — rescan started"})
+                except arr.ArrError as e:
+                    out.append({"ok": False, "detail": str(e)})
+    return out
+
+
+@app.post("/api/dupes/unmonitor")
+def dupes_unmonitor(req: UnmonitorReq):
+    job = jobs.get(req.job_id)
+    if not job or job.status != "done" or job.kind not in ("dupes_tv", "dupes_movies"):
+        raise HTTPException(404, "duplicate scan not found — rescan")
+    wanted = set(req.group_ids)
+    groups = [g for g in job.result["groups"] if g["id"] in wanted]
+    results = _arr_followups(config.load(), groups, rescan=False, unmonitor=True)
+    with job.lock:
+        for g in groups:
+            if any(r["ok"] for r in results):
+                g["unmonitored"] = True
+    return {"arr_results": results}
 
 
 DELETABLE_ROOTS = {
@@ -367,7 +427,17 @@ def delete_items(req: DeleteReq):
         # include hardlinks shared with other torrent items (e.g. a download and its cross-seed)
         now_gone = {k for k, it in by_id.items() if it.get("deleted")}
         freed = scanners.freed_by(job.result, now_gone) - scanners.freed_by(job.result, already)
-    return {"results": results, "freed_estimate": freed}
+
+    arr_results = []
+    if job.kind in ("dupes_tv", "dupes_movies") and (req.rescan or req.unmonitor):
+        deleted_now = {r["id"] for r in results if r["ok"] and r["detail"] != "already deleted"}
+        groups = [g for g in job.result["groups"] if deleted_now & set(g["file_ids"])]
+        arr_results = _arr_followups(cfg, groups, req.rescan, req.unmonitor)
+        if req.unmonitor:
+            with job.lock:
+                for g in groups:
+                    g["unmonitored"] = True
+    return {"results": results, "freed_estimate": freed, "arr_results": arr_results}
 
 
 # ---------------------------------------------------------------- Sonarr actions
@@ -428,3 +498,72 @@ def radarr_delete_movie(req: MovieDeleteReq):
     fsops.log(f"radarr[{req.instance}] deleted movie id={req.movie_id} files={req.delete_files} "
               f"exclusion={req.add_exclusion}")
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- disk usage tree
+
+def _inside_browse_root(path: str) -> str:
+    real = os.path.realpath(path)
+    if not (real == BROWSE_ROOT or real.startswith(BROWSE_ROOT.rstrip("/") + "/")):
+        raise HTTPException(400, f"Folder must be inside {BROWSE_ROOT}")
+    if not os.path.isdir(real):
+        raise HTTPException(404, f"Folder not found: {real}")
+    return real
+
+
+def _tree_job(job_id: str):
+    job = jobs.get(job_id)
+    if not job or job.kind != "tree" or job.status != "done" or "_tree" not in (job.result or {}):
+        raise HTTPException(404, "Disk usage scan not found — scan again")
+    return job
+
+
+def _deletable_roots(cfg: dict) -> list[str]:
+    return cfg["torrent_dirs"] + cfg["tv_dirs"] + cfg["movie_dirs"] + ([cfg["trash_dir"]] if cfg["trash_dir"] else [])
+
+
+@app.get("/api/tree/{job_id}")
+def tree_listing(job_id: str, path: str = ""):
+    job = _tree_job(job_id)
+    try:
+        out = tree.listing(job.result, path)
+    except KeyError:
+        raise HTTPException(404, "That folder isn't part of this scan")
+    roots = _deletable_roots(config.load())
+    for e in out["entries"]:
+        e["deletable"] = fsops.is_within(e["path"], roots)
+    out["scanned_at"] = job.result["scanned_at"]
+    return out
+
+
+class TreeDeleteReq(BaseModel):
+    job_id: str
+    path: str
+
+
+@app.post("/api/tree/delete")
+def tree_delete(req: TreeDeleteReq):
+    job = _tree_job(req.job_id)
+    cfg = config.load()
+    path = os.path.normpath(req.path)
+    nodes = job.result["_tree"]
+    parent = nodes.get(os.path.dirname(path))
+    if path in nodes:
+        size, files = nodes[path]["size"], nodes[path]["files"]
+    elif parent and any(t[1] == os.path.basename(path) for t in parent["top"]):
+        size = next(t[0] for t in parent["top"] if t[1] == os.path.basename(path))
+        files = 1
+    else:
+        raise HTTPException(404, "That item isn't part of this scan")
+    if not fsops.is_within(path, _deletable_roots(cfg)):
+        raise HTTPException(403, "Only items inside your library, torrent or trash folders can be deleted here")
+    trash = cfg["trash_dir"]
+    in_trash = bool(trash) and fsops.is_within(path, [trash])
+    try:
+        # Items already in the trash folder are deleted for good, not moved into it again.
+        action = fsops.remove_path(path, _deletable_roots(cfg), {**cfg, "trash_dir": ""} if in_trash else cfg)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    with job.lock:
+        tree.remove_from_tree(job.result, path, size, files)
+    return {"ok": True, "detail": action, "freed": size}

@@ -7,7 +7,7 @@ A small web app, protected by a login, for freeing space on an Unraid server.
 | **Old torrents** | Lists items in your torrent folders (e.g. a downloads folder and a cross-seed folder) whose *newest* file is older than N days (default 14), biggest first | You pick, it confirms, then deletes (or moves to trash) |
 | **Duplicates** | TV: the same `SxxEyy` twice in one show. Movies: more than one video file in one movie folder. Optional HD↔4K cross-library mode | You pick, it confirms, then deletes (or moves to trash) |
 | **Large folders** | The biggest show and movie folders across all libraries (default over 50 GB), each matched to the Sonarr or Radarr instance that manages it, 4K instances included | **Only through Sonarr/Radarr**: delete a series or movie, or one season's files (unmonitoring it). Unmanaged folders get an **ncdu** button for a manual look |
-| **Disk usage (ncdu)** | The real `ncdu` in your browser | ncdu's own `d` key |
+| **Disk usage** | A built-in, ncdu-style browser: scan a folder once, then click through folders sorted by size with % bars. The real `ncdu` terminal is still there as a second view | Delete button on items inside your library, torrent and trash folders (deleting inside the trash is permanent); ncdu's own `d` key in the terminal |
 
 Nothing is deleted without a confirm dialog. Every deletion is written to `/config/deletions.log`.
 
@@ -98,6 +98,8 @@ API keys are stored in `settings.json` (`chmod 600`) and are never sent back to 
 | Delete a season | `PUT /api/v3/series/{id}` (season unmonitored) → `PUT /api/v3/episode/monitor` → `DELETE /api/v3/episodefile/bulk` |
 | Match movie folders / tracked movie file | Radarr `GET /api/v3/movie` |
 | Delete movie | Radarr `DELETE /api/v3/movie/{id}?deleteFiles=true&addImportExclusion=…` |
+| Rescan after deleting a duplicate | Sonarr `POST /api/v3/command` `RescanSeries` · Radarr `POST /api/v3/command` `RescanMovie` |
+| Unmonitor a duplicate | Sonarr `PUT /api/v3/episode/monitor` (that episode) · Radarr `PUT /api/v3/movie/editor` |
 
 ---
 
@@ -123,7 +125,7 @@ These build a fake library with sparse files, run a fake Sonarr/Radarr, and exer
 * **Hardlinks.** If torrents are hardlinked into your library (the TRaSH-guides layout), deleting the torrent copy frees nothing until the library copy goes too. The torrent tab's **Frees** column accounts for this, and both tabs mark hardlinked files.
 * **Torrent clients.** This removes files, not torrents. Anything still loaded in your client will show "missing files". Use the client's seeding limits to remove torrents, or remove them there first. Don't add a folder that only holds `.torrent` files.
 * **Cross-seeds.** If a cross-seed is hardlinked to a download, deleting only one of them frees nothing. The **Frees** figure counts that space only when both are selected.
-* **Duplicates.** Sonarr and Radarr only track one file per episode or movie. The `untracked` copy is the stray. **Auto-select: untracked only** picks just those.
+* **Duplicates.** Sonarr and Radarr only track one file per episode or movie. The `untracked` copy is the stray. **Auto-select: untracked only** picks just those. When deleting, you can have the app **rescan** the series/movie in Sonarr/Radarr (so it picks up the remaining copy if you deleted the one it tracked) and **unmonitor** the episode/movie so another copy isn't downloaded. Each duplicate group also has its own **Unmonitor** button.
 * **ncdu deletes** are immediate and skip the trash folder.
 
 ## Environment variables

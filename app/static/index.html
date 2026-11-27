@@ -126,18 +126,40 @@
     <div id="l-results"></div>
   </section>
 
-  <!-- ============ NCDU ============ -->
+  <!-- ============ DISK USAGE ============ -->
   <section id="page-ncdu" class="page">
     <div class="toolbar">
-      <label>Start in <input type="text" id="n-path" style="width:28em"></label>
+      <label>Folder <input type="text" id="n-path" style="width:26em"></label>
       <button id="n-browse">Browse…</button>
-      <button class="primary" id="n-open">Open ncdu</button>
-      <a id="n-popout" target="_blank" rel="noopener">pop out ↗</a>
+      <div class="segmented" role="tablist">
+        <button id="n-mode-tree" class="active" type="button">Browser</button>
+        <button id="n-mode-term" type="button">Terminal (ncdu)</button>
+      </div>
     </div>
-    <p class="hint">Real ncdu in your browser. Arrow keys to navigate, <kbd>d</kbd> delete,
-      <kbd>s</kbd>/<kbd>n</kbd> sort by size/name, <kbd>i</kbd> info, <kbd>?</kbd> help, <kbd>q</kbd> quit.
-      Deletes here are immediate and bypass the trash folder.</p>
-    <iframe id="n-frame" title="ncdu"></iframe>
+
+    <div id="n-tree-view">
+      <div class="toolbar">
+        <button class="primary" id="u-scan">Scan sizes</button>
+        <span class="status" id="u-status"></span>
+      </div>
+      <p class="hint">Scans the folder once, then lets you click through it sorted by size, like ncdu.
+        Hardlinked files are counted once. You can delete items inside your library, torrent and trash folders
+        (deleting inside the trash folder is permanent).</p>
+      <div id="u-summary" class="summary"></div>
+      <nav id="u-crumbs" class="crumbs"></nav>
+      <div id="u-results"></div>
+    </div>
+
+    <div id="n-term-view" hidden>
+      <div class="toolbar">
+        <button class="primary" id="n-open">Open ncdu</button>
+        <a id="n-popout" target="_blank" rel="noopener">pop out ↗</a>
+      </div>
+      <p class="hint">Real ncdu in your browser. Arrow keys to navigate, <kbd>d</kbd> delete,
+        <kbd>s</kbd>/<kbd>n</kbd> sort by size/name, <kbd>i</kbd> info, <kbd>?</kbd> help, <kbd>q</kbd> quit.
+        Deletes here are immediate and bypass the trash folder.</p>
+      <iframe id="n-frame" title="ncdu"></iframe>
+    </div>
   </section>
 
   <!-- ============ SETTINGS: LIBRARIES ============ -->

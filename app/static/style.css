@@ -237,3 +237,4 @@ dialog menu .spacer { flex: 1; }
 details.kept { margin-top: 18px; }
 details.kept summary { cursor: pointer; color: var(--muted); padding: 6px 0; }
 details.kept table { margin-top: 6px; }
+.nowrap { white-space: nowrap; }

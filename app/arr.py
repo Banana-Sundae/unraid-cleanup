@@ -76,33 +76,46 @@ def test_all(cfg: dict) -> list[dict]:
 
 # ---------- Sonarr ----------
 
-class SeriesIndex:
-    """Maps local folder paths -> Sonarr series across all configured instances."""
+class ArrIndex:
+    """Maps local folder paths -> Sonarr series or Radarr movies across all instances of a kind."""
 
-    def __init__(self, cfg: dict):
+    ENDPOINT = {"sonarr": "/series", "radarr": "/movie"}
+
+    def __init__(self, cfg: dict, kind: str):
+        self.kind = kind
         self.by_path: dict[str, dict] = {}
         self.by_name: dict[str, list[dict]] = {}
         self.errors: list[str] = []
-        self._tracked: dict[tuple, set] = {}
-        for inst in cfg.get("sonarr_instances", []):
+        self.instances = cfg.get(f"{kind}_instances", [])
+        for inst in self.instances:
             try:
-                series = request(inst, "GET", "/series")
+                rows = request(inst, "GET", self.ENDPOINT[kind])
             except ArrError as e:
                 self.errors.append(str(e))
                 continue
-            for s in series:
-                local = remote_to_local(s["path"], inst)
-                entry = {"inst": inst, "series": s}
+            for row in rows:
+                if not row.get("path"):
+                    continue
+                local = remote_to_local(row["path"], inst)
+                entry = self._entry(inst, row)
                 self.by_path[local] = entry
                 self.by_name.setdefault(os.path.basename(local), []).append(entry)
+
+    def _entry(self, inst, row):
+        return {"inst": inst, "item": row, "kind": self.kind}
+
+    @property
+    def ok(self) -> bool:
+        """At least one instance answered."""
+        return bool(self.instances) and len(self.errors) < len(self.instances)
 
     def lookup(self, local_path: str) -> dict | None:
         p = _norm(local_path)
         if p in self.by_path:
             return self.by_path[p]
         # Fallback: same folder name. Only trust it when the instance's mappings cover
-        # this path, or the instance has no mappings at all. Otherwise a 4K copy of a
-        # show could be matched to the HD Sonarr, and deleting it there would remove the wrong series.
+        # this path, or the instance has no mappings at all. Otherwise a 4K copy could be
+        # matched to the HD instance, and deleting it there would remove the wrong item.
         cands = self.by_name.get(os.path.basename(p), [])
         owned = [c for c in cands if _owns_local(c["inst"], p)]
         if len(owned) == 1:
@@ -111,6 +124,15 @@ class SeriesIndex:
         if not owned and len(unmapped) == 1:
             return unmapped[0]
         return None
+
+
+class SeriesIndex(ArrIndex):
+    def __init__(self, cfg: dict):
+        self._tracked: dict[tuple, set] = {}
+        super().__init__(cfg, "sonarr")
+
+    def _entry(self, inst, row):
+        return {"inst": inst, "item": row, "series": row, "kind": "sonarr"}
 
     def tracked_files(self, entry: dict) -> set[str]:
         """Local paths of episode files Sonarr is tracking for this series."""
@@ -121,12 +143,42 @@ class SeriesIndex:
         return self._tracked[key]
 
 
+def movie_summary(entry: dict) -> dict:
+    inst, m = entry["inst"], entry["item"]
+    base = (inst.get("public_url") or inst["url"]).rstrip("/")
+    size = m.get("sizeOnDisk")
+    if size is None:
+        size = (m.get("statistics") or {}).get("sizeOnDisk")
+    return {
+        "kind": "radarr",
+        "instance": inst["name"],
+        "is_4k": bool(inst.get("is_4k")),
+        "id": m["id"],
+        "title": m.get("title"),
+        "year": m.get("year"),
+        "status": m.get("status"),
+        "monitored": m.get("monitored"),
+        "has_file": m.get("hasFile"),
+        "size_on_disk": size,
+        "link": f"{base}/movie/{m.get('titleSlug') or m.get('tmdbId') or m['id']}",
+    }
+
+
+def radarr_delete_movie(inst: dict, movie_id: int, delete_files: bool, add_exclusion: bool):
+    request(inst, "DELETE", f"/movie/{int(movie_id)}", {
+        "deleteFiles": str(bool(delete_files)).lower(),
+        "addImportExclusion": str(bool(add_exclusion)).lower(),
+    })
+
+
 def series_summary(entry: dict) -> dict:
     inst, s = entry["inst"], entry["series"]
     stats = s.get("statistics", {})
     base = (inst.get("public_url") or inst["url"]).rstrip("/")
     return {
+        "kind": "sonarr",
         "instance": inst["name"],
+        "is_4k": bool(inst.get("is_4k")),
         "id": s["id"],
         "title": s.get("title"),
         "year": s.get("year"),

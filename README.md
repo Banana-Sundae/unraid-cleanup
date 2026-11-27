@@ -6,7 +6,7 @@ A small web app, protected by a login, for freeing space on an Unraid server.
 |---|---|---|
 | **Old torrents** | Lists items in your torrent folders (e.g. a downloads folder and a cross-seed folder) whose *newest* file is older than N days (default 14), biggest first | You pick, it confirms, then deletes (or moves to trash) |
 | **Duplicates** | TV: the same `SxxEyy` twice in one show. Movies: more than one video file in one movie folder. Optional HD↔4K cross-library mode | You pick, it confirms, then deletes (or moves to trash) |
-| **Large TV folders** | Shows over N GB (default 50), with a per-season breakdown, matched to Sonarr | **Only through the Sonarr API**: delete the series, or delete one season's files and unmonitor it |
+| **Large folders** | The biggest show and movie folders across all libraries (default over 50 GB), each matched to the Sonarr or Radarr instance that manages it, 4K instances included | **Only through Sonarr/Radarr**: delete a series or movie, or one season's files (unmonitoring it). Unmanaged folders get an **ncdu** button for a manual look |
 | **Disk usage (ncdu)** | The real `ncdu` in your browser | ncdu's own `d` key |
 
 Nothing is deleted without a confirm dialog. Every deletion is written to `/config/deletions.log`.
@@ -88,7 +88,7 @@ If a show doesn't match through the mappings, the app falls back to matching the
 
 API keys are stored in `settings.json` (`chmod 600`) and are never sent back to the browser in full. The pages only show the last 4 characters.
 
-### Sonarr API calls used (v3 API, works on Sonarr v3 and v4)
+### Sonarr / Radarr API calls used (v3 API: Sonarr v3/v4, Radarr v3+)
 
 | Action | Calls |
 |---|---|
@@ -96,6 +96,8 @@ API keys are stored in `settings.json` (`chmod 600`) and are never sent back to 
 | Mark tracked duplicate | `GET /api/v3/episodefile?seriesId=` |
 | Delete series | `DELETE /api/v3/series/{id}?deleteFiles=true&addImportListExclusion=…` |
 | Delete a season | `PUT /api/v3/series/{id}` (season unmonitored) → `PUT /api/v3/episode/monitor` → `DELETE /api/v3/episodefile/bulk` |
+| Match movie folders / tracked movie file | Radarr `GET /api/v3/movie` |
+| Delete movie | Radarr `DELETE /api/v3/movie/{id}?deleteFiles=true&addImportExclusion=…` |
 
 ---
 

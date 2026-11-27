@@ -14,7 +14,7 @@
   <nav>
     <a href="#/torrents" data-page="torrents"><span class="ico">⬇</span> Old torrents</a>
     <a href="#/dupes" data-page="dupes"><span class="ico">⧉</span> Duplicates</a>
-    <a href="#/large" data-page="large"><span class="ico">▤</span> Large TV folders</a>
+    <a href="#/large" data-page="large"><span class="ico">▤</span> Large folders</a>
     <a href="#/ncdu" data-page="ncdu"><span class="ico">◔</span> Disk usage</a>
     <a href="#/settings/libraries" data-page="settings" class="group"><span class="ico">⚙</span> Settings</a>
     <div class="subnav">
@@ -107,12 +107,21 @@
   <!-- ============ LARGE TV ============ -->
   <section id="page-large" class="page">
     <div class="toolbar">
-      <label>Folders bigger than <input type="number" id="l-min" min="0" step="1" style="width:5em"> GB</label>
+      <label class="pick"><input type="checkbox" class="l-media" value="tv" checked> TV</label>
+      <label class="pick"><input type="checkbox" class="l-media" value="movies" checked> Movies</label>
+      <label>bigger than <input type="number" id="l-min" min="0" step="1" style="width:5em"> GB</label>
       <button class="primary" id="l-scan">Scan</button>
+      <select id="l-filter" title="Filter the results">
+        <option value="all">Show all</option>
+        <option value="managed">Only in Sonarr/Radarr</option>
+        <option value="unmanaged">Only not in Sonarr/Radarr</option>
+      </select>
       <span class="status" id="l-status"></span>
     </div>
-    <p class="hint">Nothing here is deleted from disk directly. Removal goes through the Sonarr API so
-      Sonarr stays in sync (and won't re-download it). Click a row to see seasons.</p>
+    <p class="hint">The biggest show and movie folders across all your libraries, each matched to the Sonarr or
+      Radarr instance that manages it (including 4K instances). Nothing is deleted from disk directly: removal
+      goes through that app so it stays in sync and won't re-download it. Click a show to see its seasons;
+      <b>ncdu</b> opens the folder for a manual look.</p>
     <div id="l-summary" class="summary"></div>
     <div id="l-results"></div>
   </section>
@@ -135,13 +144,13 @@
   <section id="page-settings/libraries" class="page settings-page">
     <div class="card">
       <h3>TV libraries</h3>
-      <p class="hint">Folders that contain one subfolder per show. Used for TV duplicates and large-folder scans.</p>
+      <p class="hint">Folders that contain one subfolder per show. Used for TV duplicates and the Large folders page.</p>
       <div class="pathlist" data-list="tv_dirs"></div>
       <button class="add-path" data-list="tv_dirs">+ Add TV folder</button>
     </div>
     <div class="card">
       <h3>Movie libraries</h3>
-      <p class="hint">Folders that contain one subfolder per movie. Used for movie duplicate scans.</p>
+      <p class="hint">Folders that contain one subfolder per movie. Used for movie duplicates and the Large folders page.</p>
       <div class="pathlist" data-list="movie_dirs"></div>
       <button class="add-path" data-list="movie_dirs">+ Add movie folder</button>
     </div>
@@ -196,7 +205,7 @@
       <p class="hint">Deletes made inside ncdu are always permanent.</p>
     </div>
     <div class="card">
-      <h3>Large TV folders</h3>
+      <h3>Large folders</h3>
       <div class="field">
         <label for="f-min-gb">Show folders bigger than</label>
         <div class="with-unit"><input type="number" id="f-min-gb" min="0" step="1" data-bind="large_folder_min_gb" data-type="number"><span>GB</span></div>
@@ -228,7 +237,8 @@
     </div>
     <div class="card">
       <h3>Radarr</h3>
-      <p class="hint">Used to spot which duplicate movie file Radarr tracks.</p>
+      <p class="hint">Used to delete large movies, and to spot which duplicate movie file Radarr tracks.
+        Add a second instance for a separate 4K Radarr.</p>
       <div class="instance-grid" data-kind="radarr"></div>
     </div>
     <p class="hint">Connections save immediately when you click Save in the dialog.</p>

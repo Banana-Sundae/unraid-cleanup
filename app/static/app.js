@@ -77,7 +77,7 @@ async function deleteFromJob(job, ids, statusEl) {
 // ---------------------------------------------------------------- routing
 let INFO = {}, SETTINGS = {};
 const PAGE_TITLES = {
-  torrents: "Old torrents", dupes: "Duplicates", large: "Large TV folders", ncdu: "Disk usage",
+  torrents: "Old torrents", dupes: "Duplicates", large: "Large folders", ncdu: "Disk usage",
   "settings/libraries": "Settings › Media libraries", "settings/torrents": "Settings › Torrents",
   "settings/cleanup": "Settings › Cleanup rules", "settings/connections": "Settings › Connections",
   "settings/security": "Settings › Security", "settings/advanced": "Settings › Advanced",
@@ -308,77 +308,120 @@ $("#d-delete").addEventListener("click", async () => {
   renderDupes();
 });
 
-// ================================================================= LARGE TV
+// ================================================================= LARGE FOLDERS
 let lJob = null;
+const L_MEDIA_KEY = "uc.largeMedia";
+const ARR_LABEL = { sonarr: "Sonarr", radarr: "Radarr" };
+
+(function initLargeMedia() {
+  const saved = JSON.parse(localStorage.getItem(L_MEDIA_KEY) || '["tv","movies"]');
+  $$(".l-media").forEach((c) => {
+    c.checked = saved.includes(c.value);
+    c.addEventListener("change", () =>
+      localStorage.setItem(L_MEDIA_KEY, JSON.stringify($$(".l-media:checked").map((x) => x.value))));
+  });
+})();
+
 $("#l-scan").addEventListener("click", async () => {
-  const job = await runScan("large_tv", { min_gb: Number($("#l-min").value) }, $("#l-status"), $("#l-scan"));
+  const media = $$(".l-media:checked").map((c) => c.value);
+  if (!media.length) return setStatus($("#l-status"), "Tick TV, Movies or both.", true);
+  const job = await runScan("large", { min_gb: Number($("#l-min").value), media }, $("#l-status"), $("#l-scan"));
   if (job) { lJob = job; renderLarge(); }
 });
+$("#l-filter").addEventListener("change", () => lJob && renderLarge());
+
+function arrState(x) {
+  return !x.configured ? "not set up" : x.ok === false ? "✖ error" : x.ok ? "✔ connected" : "—";
+}
 
 function renderLarge() {
   const { items, summary, warnings: ws } = lJob.result;
+  const media = summary.media || ["tv"];
+  const label = media.length === 2 ? "folders" : media[0] === "tv" ? "shows" : "movies";
   $("#l-summary").innerHTML = warnings(ws) +
-    stat(`shows over ${summary.min_gb} GB`, summary.count) +
+    stat(`${label} over ${summary.min_gb} GB`, summary.count) +
     stat("combined size", fmt(summary.total)) +
-    stat("Sonarr", summary.sonarr_checked ? "✔ connected" : summary.sonarr_configured ? "✖ error" : "not configured");
+    stat("managed by Sonarr/Radarr", `${summary.matched ?? 0} of ${summary.count}`) +
+    (media.includes("tv") ? stat("Sonarr", arrState(summary.sonarr || {})) : "") +
+    (media.includes("movies") ? stat("Radarr", arrState(summary.radarr || {})) : "");
+
+  const filter = $("#l-filter").value;
+  const shown = items.filter((it) => filter === "all" || (filter === "unmanaged" ? !it.arr : !!it.arr));
   if (!items.length) { $("#l-results").innerHTML = `<p class="muted">No folders over ${summary.min_gb} GB.</p>`; return; }
-  $("#l-results").innerHTML = `<table class="sticky-head"><thead><tr><th>Show</th><th class="num">Size</th><th class="num">Files</th>
-      <th>Sonarr</th><th>Actions</th></tr></thead><tbody>
-    ${items.map((it) => {
-      const s = it.sonarr;
-      const sonarrCell = it.removed ? `<span class="badge">removed</span>`
-        : s ? `<a href="${esc(s.link)}" target="_blank" rel="noopener">${esc(s.title)}${s.year ? ` (${s.year})` : ""}</a>
-             <span class="badge">${esc(s.instance)}</span> <span class="badge">${esc(s.status)}</span>
-             ${s.monitored ? `<span class="badge tracked">monitored</span>` : `<span class="badge">unmonitored</span>`}`
-        : `<span class="badge orphan">not in Sonarr</span>`;
-      const actions = s && !it.removed
-        ? `<button class="danger l-del" data-id="${it.id}">Delete in Sonarr…</button>` : "";
-      const seasons = it.seasons.map((se) => {
-        const ss = s && se.number != null ? s.seasons[String(se.number)] : null;
-        const canDel = s && se.number != null && ss && !it.removed && !se.removed;
+  if (!shown.length) { $("#l-results").innerHTML = `<p class="muted">Nothing matches this filter.</p>`; return; }
+
+  $("#l-results").innerHTML = `<table class="sticky-head"><thead><tr><th>Folder</th><th class="num">Size</th>
+      <th class="num">Files</th><th>Managed by</th><th>Actions</th></tr></thead><tbody>
+    ${shown.map((it) => {
+      const a = it.arr, kindLabel = it.media === "tv" ? "TV" : "Movie";
+      const appName = a ? ARR_LABEL[a.kind] : (it.media === "tv" ? "Sonarr" : "Radarr");
+      const managed = it.removed ? `<span class="badge">removed</span>`
+        : a ? `<a href="${esc(a.link)}" target="_blank" rel="noopener">${esc(a.title)}${a.year ? ` (${a.year})` : ""}</a>
+             <span class="badge${a.is_4k ? " k4" : ""}">${esc(a.instance)}</span>
+             ${a.status ? `<span class="badge">${esc(a.status)}</span>` : ""}
+             ${a.monitored ? `<span class="badge tracked">monitored</span>` : `<span class="badge">unmonitored</span>`}`
+        : `<span class="badge orphan">not in ${appName}</span>`;
+      const actions = (a && !it.removed
+        ? `<button class="danger small-btn l-del" data-id="${it.id}">Delete in ${ARR_LABEL[a.kind]}…</button> ` : "") +
+        `<button class="small-btn l-ncdu" data-path="${esc(it.path)}" title="Browse this folder in ncdu">ncdu</button>`;
+      const seasons = it.media !== "tv" ? "" : it.seasons.map((se) => {
+        const ss = a && se.number != null ? (a.seasons || {})[String(se.number)] : null;
+        const canDel = a && se.number != null && ss && !it.removed && !se.removed;
         return `<tr class="sub" data-parent="${it.id}" hidden>
           <td style="padding-left:28px">↳ ${esc(se.name)} ${ss ? (ss.monitored ? `<span class="badge tracked">monitored</span>` : `<span class="badge">unmonitored</span>`) : ""}
             ${se.removed ? `<span class="badge">files deleted</span>` : ""}</td>
           <td class="num">${fmt(se.size)}</td><td class="num">${se.files}</td><td></td>
-          <td>${canDel ? `<button class="l-sdel" data-id="${it.id}" data-season="${se.number}">Delete season files…</button>` : ""}</td></tr>`;
+          <td>${canDel ? `<button class="small-btn l-sdel" data-id="${it.id}" data-season="${se.number}">Delete season files…</button>` : ""}</td></tr>`;
       }).join("");
-      return `<tr class="clickable l-row ${it.removed ? "deleted" : ""}" data-id="${it.id}">
-        <td class="name">▸ ${esc(it.name)}<div class="muted" style="font-size:12px">${esc(it.library)}</div></td>
+      const expandable = it.media === "tv" && it.seasons.length;
+      return `<tr class="${expandable ? "clickable " : ""}l-row ${it.removed ? "deleted" : ""}" data-id="${it.id}">
+        <td class="name">${expandable ? "▸ " : ""}${esc(it.name)} <span class="badge">${kindLabel}</span>
+          <div class="muted small" title="${esc(it.path)}">in ${esc(baseName(it.library))}</div></td>
         <td class="num">${fmt(it.size)}</td><td class="num">${it.files}</td>
-        <td>${sonarrCell}</td><td>${actions}</td></tr>${seasons}`;
+        <td>${managed}</td><td class="nowrap">${actions}</td></tr>${seasons}`;
     }).join("")}</tbody></table>`;
 
-  $$(".l-row").forEach((row) => row.addEventListener("click", (e) => {
+  const byId = Object.fromEntries(items.map((i) => [i.id, i]));
+  $$(".l-row.clickable").forEach((row) => row.addEventListener("click", (e) => {
     if (e.target.closest("button,a")) return;
     const open = $$(`tr[data-parent="${row.dataset.id}"]`);
     const show = open.length && open[0].hidden;
     open.forEach((r) => (r.hidden = !show));
     row.cells[0].innerHTML = row.cells[0].innerHTML.replace(/^[▸▾]/, show ? "▾" : "▸");
   }));
-  $$(".l-del").forEach((b) => b.addEventListener("click", () => sonarrDeleteSeries(items[b.dataset.id])));
-  $$(".l-sdel").forEach((b) => b.addEventListener("click", () => sonarrDeleteSeason(items[b.dataset.id], Number(b.dataset.season))));
+  $$(".l-del").forEach((b) => b.addEventListener("click", () => arrDelete(byId[b.dataset.id])));
+  $$(".l-sdel").forEach((b) => b.addEventListener("click", () => sonarrDeleteSeason(byId[b.dataset.id], Number(b.dataset.season))));
+  $$(".l-ncdu").forEach((b) => b.addEventListener("click", () => {
+    $("#n-path").value = b.dataset.path;
+    location.hash = "#/ncdu";
+    $("#n-open").click();
+  }));
 }
 
-async function sonarrDeleteSeries(it) {
-  const s = it.sonarr;
-  const body = await confirmDialog(`Delete "${s.title}" from Sonarr (${s.instance})?`,
+async function arrDelete(it) {
+  const a = it.arr, app = ARR_LABEL[a.kind];
+  const what = a.kind === "sonarr" ? "series" : "movie";
+  const exclusion = a.kind === "sonarr" ? "Add import list exclusion (stop lists re-adding it)"
+    : "Add exclusion (stop lists and searches re-adding it)";
+  const body = await confirmDialog(`Delete "${a.title}" from ${app} (${a.instance})?`,
     `<p>Folder: <code>${esc(it.path)}</code> — ${fmt(it.size)} on disk.</p>
      <label><input type="checkbox" id="o-files" checked> Delete files from disk (${fmt(it.size)})</label>
-     <label><input type="checkbox" id="o-excl"> Add import list exclusion (stop lists re-adding it)</label>`, "Delete series");
+     <label><input type="checkbox" id="o-excl"> ${exclusion}</label>`, `Delete ${what}`);
   if (!body) return;
+  const payload = { instance: a.instance, delete_files: $("#o-files", body).checked, add_exclusion: $("#o-excl", body).checked };
   try {
-    await api("/api/sonarr/delete-series", { method: "POST", body: {
-      instance: s.instance, series_id: s.id, delete_files: $("#o-files", body).checked, add_exclusion: $("#o-excl", body).checked } });
+    if (a.kind === "sonarr") await api("/api/sonarr/delete-series", { method: "POST", body: { ...payload, series_id: a.id } });
+    else await api("/api/radarr/delete-movie", { method: "POST", body: { ...payload, movie_id: a.id } });
     it.removed = true;
-    setStatus($("#l-status"), `Deleted "${s.title}" in Sonarr.`);
+    setStatus($("#l-status"), `Deleted "${a.title}" in ${app}.`);
   } catch (e) { setStatus($("#l-status"), e.message, true); }
   renderLarge();
 }
 
 async function sonarrDeleteSeason(it, season) {
-  const s = it.sonarr, se = it.seasons.find((x) => x.number === season);
+  const s = it.arr, se = it.seasons.find((x) => x.number === season);
   const body = await confirmDialog(`Delete season ${season} of "${s.title}"?`,
-    `<p>Sonarr will delete the episode files for this season (${fmt(se.size)}). The series stays in Sonarr.</p>
+    `<p>Sonarr (${esc(s.instance)}) will delete the episode files for this season (${fmt(se.size)}). The series stays in Sonarr.</p>
      <label><input type="checkbox" id="o-unmon" checked> Unmonitor the season so Sonarr doesn't re-download it</label>`, "Delete season files");
   if (!body) return;
   try {
@@ -448,7 +491,7 @@ async function loadInfo() {
 // Restore the last finished scan of each kind (e.g. after a page reload)
 async function restore() {
   for (const [kind, set] of [["torrents", (j) => { tJob = j; renderTorrents(); }],
-                             ["large_tv", (j) => { lJob = j; renderLarge(); }]]) {
+                             ["large", (j) => { lJob = j; renderLarge(); }]]) {
     const j = await api(`/api/jobs/latest/${kind}`).catch(() => null);
     if (j && j.status === "done") set(j);
   }

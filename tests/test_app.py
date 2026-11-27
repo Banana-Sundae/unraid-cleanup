@@ -55,7 +55,13 @@ class FakeArr(BaseHTTPRequestHandler):
                 return self._send([{"path": "/tv", "freeSpace": 5 * GB}, {"path": "/data/media/tv-uhd", "freeSpace": 5 * GB}])
             return self._send([{"path": "/movies", "freeSpace": 5 * GB}])
         if self.server.name == "Radarr" and p == "/api/v3/movie":
-            return self._send([{"id": 1, "movieFile": {"path": "/movies/Movie (2020)/Movie (2020) [Bluray-1080p].mkv"}}])
+            return self._send([
+                {"id": 1, "title": "Movie", "year": 2020, "titleSlug": "movie-2020", "monitored": True,
+                 "hasFile": True, "sizeOnDisk": 13 * GB, "path": "/movies/Movie (2020)",
+                 "movieFile": {"path": "/movies/Movie (2020)/Movie (2020) [Bluray-1080p].mkv"}},
+                {"id": 2, "title": "Not On Disk", "path": "/movies/Not On Disk (2001)", "hasFile": False}])
+        if self.server.name == "Radarr" and p == "/api/v3/movie/1" and method == "DELETE":
+            return self._send(None)
         if p == "/api/v3/series":
             return self._send(SERIES)
         if p == "/api/v3/series/7":
@@ -313,7 +319,7 @@ def test_empty_settings_give_friendly_errors():
     blank = dict(config.DEFAULTS)
     for fn in (lambda: scanners.scan_torrents(blank, print),
                lambda: scanners.scan_duplicates(blank, print, "tv"),
-               lambda: scanners.scan_large_tv(blank, print)):
+               lambda: scanners.scan_large(blank, print)):
         with pytest.raises(ValueError, match="Settings"):
             fn()
 
@@ -379,18 +385,41 @@ def test_delete_guards(client, env):
     for path in (D("torrents/complete/New.Movie.2026"), D("media/movies/../../torrents"), D("media/movies")):
         with pytest.raises(PermissionError):
             fsops.remove_path(path, [D("media/movies")], {})
-    large_job = scan(client, "large_tv")
+    large_job = scan(client, "large")
     assert client.post("/api/delete", json={"job_id": large_job["id"], "item_ids": ["0"]}).status_code == 400
 
 
 # ================================================================== large TV + Sonarr actions
-def test_large_tv_and_sonarr_actions(client):
-    res = scan(client, "large_tv", min_gb=50)["result"]
-    hd = next(i for i in res["items"] if i["library"].endswith("/tv"))
-    uhd = next(i for i in res["items"] if i["library"].endswith("/tv-uhd"))
-    assert hd["sonarr"]["id"] == 7 and hd["sonarr"]["link"].endswith("/series/big-show")
-    assert uhd["sonarr"] is None  # 4K copy must never be matched to the HD Sonarr
+def test_large_folders_across_tv_and_movies(client):
+    res = scan(client, "large", min_gb=40)["result"]
+    by = {(r["media"], os.path.basename(r["library"]), r["name"]): r for r in res["items"]}
+    hd = by[("tv", "tv", "Big Show (2010)")]
+    uhd = by[("tv", "tv-uhd", "Big Show (2010)")]
+    movie4k = by[("movies", "movies-uhd", "Movie (2020) {imdb-tt1}")]
+    assert hd["arr"]["kind"] == "sonarr" and hd["arr"]["id"] == 7 and hd["arr"]["link"].endswith("/series/big-show")
+    assert uhd["arr"] is None              # 4K copy must never be matched to the HD Sonarr
+    assert movie4k["arr"] is None          # nor the 4K movie to the HD Radarr
+    assert movie4k["seasons"] == []
+    assert res["summary"]["sonarr"]["ok"] and res["summary"]["radarr"]["ok"]
+    assert [r["size"] for r in res["items"]] == sorted((r["size"] for r in res["items"]), reverse=True)
 
+    # the HD movie folder (13 GB) matches Radarr when the threshold allows it
+    small = scan(client, "large", min_gb=10, media=["movies"])["result"]
+    assert {r["media"] for r in small["items"]} == {"movies"}
+    movie = next(r for r in small["items"] if r["name"] == "Movie (2020)")
+    assert movie["arr"]["kind"] == "radarr" and movie["arr"]["id"] == 1
+    assert movie["arr"]["link"].endswith("/movie/movie-2020")
+
+    CALLS.clear()
+    r = client.post("/api/radarr/delete-movie", json={"instance": "Radarr", "movie_id": 1,
+                                                       "delete_files": True, "add_exclusion": True})
+    _, m, p, q, _ = CALLS[0]
+    assert r.status_code == 200 and m == "DELETE" and p == "/api/v3/movie/1"
+    assert q == {"deleteFiles": ["true"], "addImportExclusion": ["true"]}
+    assert client.post("/api/radarr/delete-movie", json={"instance": "Nope", "movie_id": 1}).status_code == 502
+
+
+def test_large_tv_and_sonarr_actions(client):
     CALLS.clear()
     r = client.post("/api/sonarr/delete-season", json={"instance": "Sonarr", "series_id": 7, "season_number": 1})
     assert r.json()["deleted_files"] == 1

@@ -284,13 +284,14 @@ class ScanReq(BaseModel):
     min_gb: float | None = None
     cross_library: bool = False
     folders: list[str] | None = None
+    media: list[str] | None = None
 
 
 SCANS = {
     "torrents": lambda cfg, p, r: scanners.scan_torrents(cfg, p, r.max_age_days, r.folders),
     "dupes_tv": lambda cfg, p, r: scanners.scan_duplicates(cfg, p, "tv", r.cross_library),
     "dupes_movies": lambda cfg, p, r: scanners.scan_duplicates(cfg, p, "movies", r.cross_library),
-    "large_tv": lambda cfg, p, r: scanners.scan_large_tv(cfg, p, r.min_gb),
+    "large": lambda cfg, p, r: scanners.scan_large(cfg, p, r.min_gb, r.media),
 }
 
 
@@ -378,6 +379,13 @@ class SeriesDeleteReq(BaseModel):
     add_exclusion: bool = False
 
 
+class MovieDeleteReq(BaseModel):
+    instance: str
+    movie_id: int
+    delete_files: bool = True
+    add_exclusion: bool = False
+
+
 class SeasonDeleteReq(BaseModel):
     instance: str
     series_id: int
@@ -411,3 +419,12 @@ def index():
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.post("/api/radarr/delete-movie")
+def radarr_delete_movie(req: MovieDeleteReq):
+    inst = _arr_call(lambda: arr.find_instance(config.load(), "radarr", req.instance))
+    _arr_call(lambda: arr.radarr_delete_movie(inst, req.movie_id, req.delete_files, req.add_exclusion))
+    fsops.log(f"radarr[{req.instance}] deleted movie id={req.movie_id} files={req.delete_files} "
+              f"exclusion={req.add_exclusion}")
+    return {"ok": True}

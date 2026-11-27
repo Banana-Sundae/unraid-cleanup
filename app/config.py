@@ -27,7 +27,7 @@ DEFAULTS = {
     "movie_dirs": [],
     "video_extensions": [".mkv", ".mp4", ".avi", ".m4v", ".ts", ".wmv", ".mov"],
 
-    # --- Large TV folders ---
+    # --- Large folders (TV and movies) ---
     "large_folder_min_gb": 50,
     "large_folder_limit": 200,
 

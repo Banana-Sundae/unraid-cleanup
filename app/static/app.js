@@ -374,6 +374,7 @@ $("#l-scan").addEventListener("click", async () => {
   if (job) { lJob = job; renderLarge(); }
 });
 $("#l-filter").addEventListener("change", () => lJob && renderLarge());
+$("#l-search").addEventListener("input", () => lJob && renderLarge());
 
 function arrState(x) {
   return !x.configured ? "not set up" : x.ok === false ? "✖ error" : x.ok ? "✔ connected" : "—";
@@ -391,9 +392,13 @@ function renderLarge() {
     (media.includes("movies") ? stat("Radarr", arrState(summary.radarr || {})) : "");
 
   const filter = $("#l-filter").value;
-  const shown = items.filter((it) => filter === "all" || (filter === "unmanaged" ? !it.arr : !!it.arr));
+  const words = $("#l-search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const haystack = (it) => [it.name, it.arr && it.arr.title, baseName(it.library), it.arr && it.arr.instance]
+    .filter(Boolean).join(" ").toLowerCase();
+  const shown = items.filter((it) => (filter === "all" || (filter === "unmanaged" ? !it.arr : !!it.arr)) &&
+    words.every((w) => haystack(it).includes(w)));
   if (!items.length) { $("#l-results").innerHTML = `<p class="muted">No folders over ${summary.min_gb} GB.</p>`; return; }
-  if (!shown.length) { $("#l-results").innerHTML = `<p class="muted">Nothing matches this filter.</p>`; return; }
+  if (!shown.length) { $("#l-results").innerHTML = `<p class="muted">Nothing matches${words.length ? ` "${esc($("#l-search").value)}"` : " this filter"}.</p>`; return; }
 
   $("#l-results").innerHTML = `<table class="sticky-head"><thead><tr><th>Folder</th><th class="num">Size</th>
       <th class="num">Files</th><th>Managed by</th><th>Actions</th></tr></thead><tbody>
@@ -424,7 +429,8 @@ function renderLarge() {
           <div class="muted small" title="${esc(it.path)}">in ${esc(baseName(it.library))}</div></td>
         <td class="num">${fmt(it.size)}</td><td class="num">${it.files}</td>
         <td>${managed}</td><td class="nowrap">${actions}</td></tr>${seasons}`;
-    }).join("")}</tbody></table>`;
+    }).join("")}</tbody></table>
+    ${shown.length < items.length ? `<p class="muted small">Showing ${shown.length} of ${items.length}.</p>` : ""}`;
 
   const byId = Object.fromEntries(items.map((i) => [i.id, i]));
   $$(".l-row.clickable").forEach((row) => row.addEventListener("click", (e) => {
@@ -444,18 +450,44 @@ async function arrDelete(it) {
   const what = a.kind === "sonarr" ? "series" : "movie";
   const exclusion = a.kind === "sonarr" ? "Add import list exclusion (stop lists re-adding it)"
     : "Add exclusion (stop lists and searches re-adding it)";
+  // The same show/movie in your other instances (e.g. a synced HD + 4K pair)
+  let others = { matches: [], errors: [] };
+  setStatus($("#l-status"), `Checking your other ${app} instances…`);
+  try { others = await api(`/api/arr/counterparts?kind=${a.kind}&instance=${encodeURIComponent(a.instance)}&id=${a.id}`); }
+  catch (e) { others.errors = [e.message]; }
+  setStatus($("#l-status"), "");
+  const otherHtml = others.matches.length ? `
+     <div class="also-box">
+       <p><b>Also in ${others.matches.length > 1 ? "these instances" : "another instance"}.</b>
+         If they're synced, deleting from only one makes the other re-add it.</p>
+       ${others.matches.map((m, i) => `<label><input type="checkbox" class="o-also" data-i="${i}">
+         Also delete from <b>${esc(m.instance)}</b>${m.is_4k ? ` <span class="badge k4">4K</span>` : ""} —
+         ${esc(m.title)}${m.year ? ` (${m.year})` : ""}${m.size_on_disk != null ? `, ${fmt(m.size_on_disk)} on disk` : ""}
+         ${m.path ? `<div class="muted small">${esc(m.path)}</div>` : ""}</label>`).join("")}
+       <p class="muted small">The delete-files and exclusion choices above apply to these too.</p>
+     </div>` : "";
+  const errHtml = others.errors.length ? `<div class="warn small">Couldn't check every instance: ${others.errors.map(esc).join("; ")}</div>` : "";
   const body = await confirmDialog(`Delete "${a.title}" from ${app} (${a.instance})?`,
     `<p>Folder: <code>${esc(it.path)}</code> — ${fmt(it.size)} on disk.</p>
-     <label><input type="checkbox" id="o-files" checked> Delete files from disk (${fmt(it.size)})</label>
-     <label><input type="checkbox" id="o-excl"> ${exclusion}</label>`, `Delete ${what}`);
+     <label><input type="checkbox" id="o-files" checked> Delete files from disk</label>
+     <label><input type="checkbox" id="o-excl"> ${exclusion}</label>
+     ${otherHtml}${errHtml}`, `Delete ${what}`);
   if (!body) return;
-  const payload = { instance: a.instance, delete_files: $("#o-files", body).checked, add_exclusion: $("#o-excl", body).checked };
-  try {
-    if (a.kind === "sonarr") await api("/api/sonarr/delete-series", { method: "POST", body: { ...payload, series_id: a.id } });
-    else await api("/api/radarr/delete-movie", { method: "POST", body: { ...payload, movie_id: a.id } });
-    it.removed = true;
-    setStatus($("#l-status"), `Deleted "${a.title}" in ${app}.`);
-  } catch (e) { setStatus($("#l-status"), e.message, true); }
+  const opts = { delete_files: $("#o-files", body).checked, add_exclusion: $("#o-excl", body).checked };
+  const targets = [{ instance: a.instance, id: a.id, title: a.title }].concat(
+    $$(".o-also:checked", body).map((c) => others.matches[Number(c.dataset.i)]));
+  const done = [], failed = [];
+  for (const t of targets) {
+    try {
+      if (a.kind === "sonarr") await api("/api/sonarr/delete-series", { method: "POST", body: { ...opts, instance: t.instance, series_id: t.id } });
+      else await api("/api/radarr/delete-movie", { method: "POST", body: { ...opts, instance: t.instance, movie_id: t.id } });
+      done.push(t.instance);
+      // mark it removed if that instance's folder is also in this list
+      lJob.result.items.forEach((x) => { if (x.arr && x.arr.kind === a.kind && x.arr.instance === t.instance && x.arr.id === t.id) x.removed = true; });
+    } catch (e) { failed.push(`${t.instance}: ${e.message}`); }
+  }
+  setStatus($("#l-status"), (done.length ? `Deleted "${a.title}" in ${done.join(" and ")}.` : "") +
+    (failed.length ? ` Failed — ${failed.join("; ")}` : ""), failed.length > 0);
   renderLarge();
 }
 

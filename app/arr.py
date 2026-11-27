@@ -320,3 +320,42 @@ def unmonitor(inst: dict, kind: str, item_id: int, season: int | None = None, ep
         raise ArrError(f"{inst['name']}: S{int(season):02d}E{int(episode):02d} not found in the series")
     request(inst, "PUT", "/episode/monitor", body={"episodeIds": ids, "monitored": False})
     return f"S{int(season):02d}E{int(episode):02d} unmonitored"
+
+
+# ---------- the same show/movie in other instances (e.g. an HD + 4K pair kept in sync) ----------
+
+def counterparts(cfg: dict, kind: str, instance_name: str, item_id: int) -> dict:
+    """Find the same series/movie in the other instances of this kind.
+
+    Matched on TVDB id (Sonarr) or TMDB id (Radarr), falling back to title + year.
+    Deleting from only one of a synced pair just makes the other re-add it.
+    """
+    src = find_instance(cfg, kind, instance_name)
+    endpoint = "/series" if kind == "sonarr" else "/movie"
+    ext_key = "tvdbId" if kind == "sonarr" else "tmdbId"
+    item = request(src, "GET", f"{endpoint}/{int(item_id)}")
+    ext = item.get(ext_key)
+    matches, errors = [], []
+    for inst in cfg.get(f"{kind}_instances", []):
+        if inst["name"] == src["name"]:
+            continue
+        try:
+            rows = request(inst, "GET", endpoint) or []
+        except ArrError as e:
+            errors.append(str(e))
+            continue
+        for r in rows:
+            same = (r.get(ext_key) == ext) if ext else (
+                r.get("title") == item.get("title") and r.get("year") == item.get("year"))
+            if not same:
+                continue
+            size = r.get("sizeOnDisk")
+            if size is None:
+                size = (r.get("statistics") or {}).get("sizeOnDisk")
+            matches.append({
+                "kind": kind, "instance": inst["name"], "is_4k": bool(inst.get("is_4k")),
+                "id": r["id"], "title": r.get("title"), "year": r.get("year"),
+                "path": remote_to_local(r["path"], inst) if r.get("path") else None,
+                "size_on_disk": size,
+            })
+    return {"matches": matches, "errors": errors}

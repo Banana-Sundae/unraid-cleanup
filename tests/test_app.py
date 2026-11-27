@@ -18,7 +18,7 @@ USER, PASSWORD = "admin", "correct horse battery"
 
 # ------------------------------------------------------------------ fake *arr
 CALLS = []
-SERIES = [{"id": 7, "title": "Big Show", "year": 2010, "titleSlug": "big-show", "status": "ended",
+SERIES = [{"id": 7, "title": "Big Show", "year": 2010, "titleSlug": "big-show", "status": "ended", "tvdbId": 4242,
            "monitored": True, "path": "/tv/Big Show (2010)",
            "statistics": {"sizeOnDisk": 90 * GB, "episodeFileCount": 2},
            "seasons": [{"seasonNumber": 1, "monitored": True, "statistics": {"sizeOnDisk": 60 * GB}},
@@ -56,12 +56,12 @@ class FakeArr(BaseHTTPRequestHandler):
             return self._send([{"path": "/movies", "freeSpace": 5 * GB}])
         if self.server.name == "Radarr" and p == "/api/v3/movie":
             return self._send([
-                {"id": 1, "title": "Movie", "year": 2020, "titleSlug": "movie-2020", "monitored": True,
+                {"id": 1, "title": "Movie", "year": 2020, "titleSlug": "movie-2020", "monitored": True, "tmdbId": 99,
                  "hasFile": True, "sizeOnDisk": 13 * GB, "path": "/movies/Movie (2020)",
                  "movieFile": {"path": "/movies/Movie (2020)/Movie (2020) [Bluray-1080p].mkv"}},
                 {"id": 2, "title": "Not On Disk", "path": "/movies/Not On Disk (2001)", "hasFile": False}])
-        if self.server.name == "Radarr" and p == "/api/v3/movie/1" and method == "DELETE":
-            return self._send(None)
+        if self.server.name == "Radarr" and p == "/api/v3/movie/1":
+            return self._send(None if method == "DELETE" else {"id": 1, "title": "Movie", "year": 2020, "tmdbId": 99})
         if p == "/api/v3/series":
             return self._send(SERIES)
         if p == "/api/v3/series/7":
@@ -645,3 +645,27 @@ def test_disk_usage_tree(client, env, monkeypatch):
     j2 = scan(client, "tree", path=root)
     assert client.get(f"/api/tree/{j['id']}").status_code == 404
     assert client.get(f"/api/tree/{j2['id']}").status_code == 200
+
+
+# ================================================================== same item in other instances (HD + 4K pair)
+def test_counterparts_in_other_instances(client, arr_ports):
+    got = client.get("/api/settings").json()
+    extra = json.loads(json.dumps(got))
+    extra["sonarr_instances"].append({"id": "s4k", "name": "Sonarr 4K", "is_4k": True, "api_key": "k",
+                                      "url": f"http://127.0.0.1:{arr_ports['Sonarr']}", "path_mappings": []})
+    extra["radarr_instances"].append({"id": "r4k", "name": "Radarr 4K", "is_4k": True, "api_key": "k",
+                                      "url": f"http://127.0.0.1:{arr_ports['Radarr']}", "path_mappings": []})
+    assert client.put("/api/settings", json=extra).status_code == 200
+    try:
+        r = client.get("/api/arr/counterparts", params={"kind": "sonarr", "instance": "Sonarr", "id": 7}).json()
+        assert [(m["instance"], m["id"], m["is_4k"]) for m in r["matches"]] == [("Sonarr 4K", 7, True)]
+        assert r["errors"] == []
+        # and back the other way, from the 4K instance
+        r = client.get("/api/arr/counterparts", params={"kind": "sonarr", "instance": "Sonarr 4K", "id": 7}).json()
+        assert [m["instance"] for m in r["matches"]] == ["Sonarr"]
+        r = client.get("/api/arr/counterparts", params={"kind": "radarr", "instance": "Radarr", "id": 1}).json()
+        assert [(m["instance"], m["id"]) for m in r["matches"]] == [("Radarr 4K", 1)]
+        assert client.get("/api/arr/counterparts", params={"kind": "sonarr", "instance": "Nope", "id": 7}).status_code == 502
+        assert client.get("/api/arr/counterparts", params={"kind": "lidarr", "instance": "x", "id": 1}).status_code == 400
+    finally:
+        client.put("/api/settings", json=got)

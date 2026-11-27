@@ -567,3 +567,11 @@ def tree_delete(req: TreeDeleteReq):
     with job.lock:
         tree.remove_from_tree(job.result, path, size, files)
     return {"ok": True, "detail": action, "freed": size}
+
+
+@app.get("/api/arr/counterparts")
+def arr_counterparts(kind: str, instance: str, id: int):
+    """The same show/movie in your other Sonarr/Radarr instances (for 'delete there too')."""
+    if kind not in ("sonarr", "radarr"):
+        raise HTTPException(400, "kind must be sonarr or radarr")
+    return _arr_call(lambda: arr.counterparts(config.load(), kind, instance, id))

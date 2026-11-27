@@ -1,0 +1,518 @@
+"""End-to-end tests: fake media library + fake Sonarr/Radarr + the real FastAPI app."""
+import json
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import auth, config, fsops
+from app.main import app
+
+GB = 1024 ** 3
+USER, PASSWORD = "admin", "correct horse battery"
+
+
+# ------------------------------------------------------------------ fake *arr
+CALLS = []
+SERIES = [{"id": 7, "title": "Big Show", "year": 2010, "titleSlug": "big-show", "status": "ended",
+           "monitored": True, "path": "/tv/Big Show (2010)",
+           "statistics": {"sizeOnDisk": 90 * GB, "episodeFileCount": 2},
+           "seasons": [{"seasonNumber": 1, "monitored": True, "statistics": {"sizeOnDisk": 60 * GB}},
+                       {"seasonNumber": 2, "monitored": True, "statistics": {"sizeOnDisk": 30 * GB}}]}]
+EPFILES = [
+    {"id": 100, "seasonNumber": 1, "path": "/tv/Big Show (2010)/Season 01/Big Show (2010) - S01E01 - Pilot [WEBDL-1080p].mkv"},
+    {"id": 101, "seasonNumber": 2, "path": "/tv/Big Show (2010)/Season 02/Big Show (2010) - S02E01 [WEBDL-1080p].mkv"},
+]
+
+
+class FakeArr(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, obj, code=200):
+        b = json.dumps(obj).encode() if obj is not None else b""
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _route(self, method):
+        u = urlparse(self.path)
+        n = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(n)) if n else None
+        CALLS.append((self.server.name, method, u.path, parse_qs(u.query), body))
+        if self.headers.get("X-Api-Key") != "k":
+            return self._send({"error": "bad key"}, 401)
+        p = u.path
+        if p == "/api/v3/system/status":
+            return self._send({"appName": self.server.name, "version": "4.0.0"})
+        if p == "/api/v3/rootfolder":
+            if self.server.name == "Sonarr":
+                return self._send([{"path": "/tv", "freeSpace": 5 * GB}, {"path": "/data/media/tv-uhd", "freeSpace": 5 * GB}])
+            return self._send([{"path": "/movies", "freeSpace": 5 * GB}])
+        if self.server.name == "Radarr" and p == "/api/v3/movie":
+            return self._send([{"id": 1, "movieFile": {"path": "/movies/Movie (2020)/Movie (2020) [Bluray-1080p].mkv"}}])
+        if p == "/api/v3/series":
+            return self._send(SERIES)
+        if p == "/api/v3/series/7":
+            return self._send(SERIES[0] if method == "GET" else body if method == "PUT" else None)
+        if p == "/api/v3/episodefile":
+            return self._send(EPFILES)
+        if p == "/api/v3/episode":
+            return self._send([{"id": 500}, {"id": 501}])
+        if p in ("/api/v3/episode/monitor", "/api/v3/episodefile/bulk"):
+            return self._send(None)
+        return self._send({"error": "nope"}, 404)
+
+    def do_GET(self):
+        self._route("GET")
+
+    def do_PUT(self):
+        self._route("PUT")
+
+    def do_DELETE(self):
+        self._route("DELETE")
+
+
+@pytest.fixture(scope="module")
+def arr_ports():
+    ports = {}
+    for name in ("Sonarr", "Radarr"):
+        srv = HTTPServer(("127.0.0.1", 0), FakeArr)
+        srv.name = name
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        ports[name] = srv.server_address[1]
+    yield ports
+
+
+# ------------------------------------------------------------------ fixture library
+def mk(path, size=1000, age_days=0):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.truncate(size)  # sparse: no real disk used
+    t = time.time() - age_days * 86400
+    os.utime(path, (t, t))
+
+
+def age(path, days):
+    t = time.time() - days * 86400
+    os.utime(path, (t, t))
+
+
+@pytest.fixture(scope="module")
+def env(tmp_path_factory, arr_ports):
+    root = tmp_path_factory.mktemp("data")
+    cfgdir = tmp_path_factory.mktemp("config")
+    config.CONFIG_DIR = cfgdir
+    config.SETTINGS_FILE = cfgdir / "settings.json"
+    config.DELETION_LOG = cfgdir / "deletions.log"
+    D = lambda *p: str(root.joinpath(*p))  # noqa: E731
+
+    mk(D("torrents/complete/Old.Show.S01.1080p/ep1.mkv"), 5 * GB, 20)
+    mk(D("torrents/complete/Old.Show.S01.1080p/ep2.mkv"), 5 * GB, 20)
+    mk(D("torrents/complete/old.single.file.mkv"), 2 * GB, 30)
+    mk(D("torrents/complete/Active.Download/part.mkv"), 1 * GB, 30)
+    mk(D("torrents/complete/Active.Download/new.mkv"), 1 * GB, 1)
+    mk(D("torrents/complete/New.Movie.2026/movie.mkv"), 3 * GB, 2)
+    mk(D("torrents/complete/Linked.Movie/linked.mkv"), 4 * GB, 40)
+    os.makedirs(D("media/movies/Linked Movie (2019)"))
+    os.link(D("torrents/complete/Linked.Movie/linked.mkv"),
+            D("media/movies/Linked Movie (2019)/Linked Movie (2019) [Bluray-1080p].mkv"))
+    # a cross-seed of Old.Show's first episode, hardlinked from a second torrent folder
+    os.makedirs(D("torrents/xseed/Old.Show.S01.1080p"))
+    os.link(D("torrents/complete/Old.Show.S01.1080p/ep1.mkv"), D("torrents/xseed/Old.Show.S01.1080p/ep1.mkv"))
+    # a folder of .torrent files that must not be scanned (not in torrent_dirs)
+    mk(D("torrents/torrent-meta/Old.Show.torrent"), 1000, 60)
+    for d in ("complete/Old.Show.S01.1080p", "complete/Linked.Movie", "xseed/Old.Show.S01.1080p"):
+        age(D("torrents", d), 20)
+
+    mk(D("media/tv/Big Show (2010)/Season 01/Big Show (2010) - S01E01 - Pilot [WEBDL-1080p].mkv"), 60 * GB)
+    mk(D("media/tv/Big Show (2010)/Season 01/Big Show (2010) - S01E01 - Pilot [HDTV-720p].mkv"), 20 * GB)
+    mk(D("media/tv/Big Show (2010)/Season 02/Big Show (2010) - S02E01 [WEBDL-1080p].mkv"), 30 * GB)
+    mk(D("media/tv/Small Show/Season 1/Small.Show.s01e05.720p.mkv"), 1 * GB)
+    mk(D("media/tv/Small Show/Season 1/Small.Show.S1E5.sample.mkv"), 1000)
+    mk(D("media/tv-uhd/Big Show (2010)/Season 01/Big Show (2010) - S01E01 [WEBDL-2160p].mkv"), 90 * GB)
+    mk(D("media/movies/Movie (2020)/Movie (2020) [Bluray-1080p].mkv"), 10 * GB)
+    mk(D("media/movies/Movie (2020)/Movie (2020) [WEBDL-720p].mp4"), 3 * GB)
+    mk(D("media/movies/Movie (2020)/Featurettes/Making of.mkv"), 1 * GB)
+    mk(D("media/movies/Movie (2020)/Movie (2020)-trailer.mkv"), 100)
+    mk(D("media/movies/Split (1999)/Split (1999) CD1.avi"), GB)
+    mk(D("media/movies/Split (1999)/Split (1999) CD2.avi"), GB)
+    mk(D("media/movies-uhd/Movie (2020) {imdb-tt1}/Movie (2020) {imdb-tt1} [Remux-2160p].mkv"), 50 * GB)
+
+    settings = dict(config.DEFAULTS)
+    settings.update({
+        "torrent_dirs": [D("torrents/complete"), D("torrents/xseed")],
+        "tv_dirs": [D("media/tv"), D("media/tv-uhd")],
+        "movie_dirs": [D("media/movies"), D("media/movies-uhd")],
+        "trash_dir": D(".trash"),
+        "sonarr_instances": [{"name": "Sonarr", "url": f"http://127.0.0.1:{arr_ports['Sonarr']}", "api_key": "k",
+                              "path_mappings": [{"local": D("media/tv"), "remote": "/tv"}]}],
+        "radarr_instances": [{"name": "Radarr", "url": f"http://127.0.0.1:{arr_ports['Radarr']}", "api_key": "k",
+                              "path_mappings": [{"local": D("media/movies"), "remote": "/movies"}]}],
+    })
+    return {"D": D, "settings": settings, "cfgdir": cfgdir}
+
+
+@pytest.fixture(scope="module")
+def client(env):
+    """A client that has completed first-run setup and is logged in."""
+    c = TestClient(app, follow_redirects=False)
+    r = c.post("/api/auth/setup", json={"username": USER, "password": PASSWORD})
+    assert r.status_code == 200, r.text
+    assert c.put("/api/settings", json=env["settings"]).status_code == 200
+    return c
+
+
+def scan(c, kind, **body):
+    jid = c.post(f"/api/scan/{kind}", json=body).json()["job_id"]
+    while True:
+        j = c.get(f"/api/jobs/{jid}").json()
+        if j["status"] != "running":
+            assert j["status"] == "done", j
+            return j
+        time.sleep(0.05)
+
+
+# ================================================================== auth
+def test_first_run_forces_setup(env):
+    assert not auth.is_configured()
+    c = TestClient(app, follow_redirects=False)
+    assert c.get("/").headers["location"] == "/setup"
+    assert c.get("/login").headers["location"] == "/setup"
+    assert c.get("/api/settings").status_code == 401
+    assert c.get("/ncdu/").status_code == 303
+    assert c.get("/setup").status_code == 200
+    # weak input rejected
+    assert c.post("/api/auth/setup", json={"username": "ab", "password": PASSWORD}).status_code == 400
+    assert c.post("/api/auth/setup", json={"username": USER, "password": "short"}).status_code == 400
+
+
+def test_setup_stores_hash_not_password(client, env):
+    stored = (env["cfgdir"] / "auth.json").read_text()
+    assert PASSWORD not in stored
+    data = json.loads(stored)
+    assert data["algo"] == "scrypt" and data["username"] == USER and len(data["salt"]) > 10
+    assert oct(os.stat(env["cfgdir"] / "auth.json").st_mode)[-3:] == "600"
+
+
+def test_setup_cannot_be_rerun(client):
+    other = TestClient(app, follow_redirects=False)
+    assert other.post("/api/auth/setup", json={"username": "attacker", "password": "x" * 12}).status_code == 409
+    assert other.get("/setup").headers["location"] == "/login"
+
+
+def test_login_logout_and_protection(client):
+    anon = TestClient(app, follow_redirects=False)
+    assert anon.get("/").headers["location"] == "/login"
+    assert anon.get("/api/settings").status_code == 401
+    assert anon.get("/static/style.css").status_code == 200  # login page assets are public
+    assert anon.post("/api/auth/login", json={"username": USER, "password": "nope"}).status_code == 401
+    r = anon.post("/api/auth/login", json={"username": USER, "password": PASSWORD})
+    assert r.status_code == 200
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie
+    assert anon.get("/").status_code == 200
+    assert anon.get("/api/auth/state").json()["user"] == USER
+    anon.post("/api/auth/logout")
+    assert anon.get("/api/settings").status_code == 401
+
+
+def test_forged_cookie_rejected(client):
+    c = TestClient(app, follow_redirects=False)
+    c.cookies.set(auth.COOKIE, client.cookies.get(auth.COOKIE)[:-4] + "abcd")
+    assert c.get("/api/settings").status_code == 401
+
+
+def test_bruteforce_throttle():
+    c = TestClient(app, follow_redirects=False, client=("10.9.9.9", 1234))
+    auth._failures.pop("10.9.9.9", None)
+    for _ in range(5):
+        auth.record_failure("10.9.9.9")
+    r = c.post("/api/auth/login", json={"username": USER, "password": PASSWORD})
+    assert r.status_code == 429
+    auth.clear_failures("10.9.9.9")
+
+
+def test_change_password_logs_out_other_sessions(client):
+    other = TestClient(app, follow_redirects=False)
+    assert other.post("/api/auth/login", json={"username": USER, "password": PASSWORD}).status_code == 200
+    assert client.post("/api/auth/change", json={"current_password": "wrong", "new_username": USER,
+                                                  "new_password": "another-password"}).status_code == 403
+    r = client.post("/api/auth/change", json={"current_password": PASSWORD, "new_username": USER,
+                                               "new_password": "another-password"})
+    assert r.status_code == 200
+    assert client.get("/api/settings").status_code == 200       # this session renewed
+    assert other.get("/api/settings").status_code == 401        # other session invalidated
+    # put it back for the remaining tests
+    client.post("/api/auth/change", json={"current_password": "another-password", "new_username": USER,
+                                          "new_password": PASSWORD})
+
+
+# ================================================================== settings / arr
+def test_settings_validation(client, env):
+    assert client.put("/api/settings", json={**env["settings"], "tv_dirs": ["/"]}).status_code == 400
+
+
+def test_arr_connection_test(client):
+    res = client.post("/api/arr/test").json()
+    assert len(res) == 2 and all(r["ok"] for r in res)
+
+
+# ================================================================== torrents
+def test_torrents(client, env):
+    D = env["D"]
+    j = scan(client, "torrents")
+    res = j["result"]
+    names = [(os.path.basename(i["folder"]), i["name"]) for i in res["items"]]
+    assert names == [("complete", "Old.Show.S01.1080p"), ("xseed", "Old.Show.S01.1080p"),
+                     ("complete", "Linked.Movie"), ("complete", "old.single.file.mkv")]
+    assert not any("torrent-meta" in i["folder"] for i in res["items"] + res["kept"])
+    by = {(os.path.basename(i["folder"]), i["name"]): i for i in res["items"]}
+    show, xseed = by[("complete", "Old.Show.S01.1080p")], by[("xseed", "Old.Show.S01.1080p")]
+    linked = by[("complete", "Linked.Movie")]
+    assert linked["freeable"] == 0 and linked["linked_library"] == 1
+    assert show["freeable"] == 5 * GB and show["shared_size"] == 5 * GB      # ep2 is its own; ep1 shared
+    assert xseed["freeable"] == 0 and xseed["shared_size"] == 5 * GB
+    assert res["summary"]["matched_freeable"] == 12 * GB                     # 5 + 2 + shared 5
+    # kept-back list explains why
+    kept = {k["name"]: k for k in res["kept"]}
+    assert set(kept) == {"Active.Download", "New.Movie.2026"}
+    assert kept["Active.Download"]["newest_file"] == "Active.Download/new.mkv"
+
+    # deleting only the download frees just its own episode; the cross-seed then frees the shared one
+    d = client.post("/api/delete", json={"job_id": j["id"], "item_ids": [show["id"], "999"]}).json()
+    assert [r["ok"] for r in d["results"]] == [True, False] and d["freed_estimate"] == 5 * GB
+    d = client.post("/api/delete", json={"job_id": j["id"], "item_ids": [xseed["id"], by[("complete", "old.single.file.mkv")]["id"]]}).json()
+    assert all(r["ok"] for r in d["results"]) and d["freed_estimate"] == 7 * GB
+    assert not os.path.exists(D("torrents/complete/Old.Show.S01.1080p"))
+    assert any(p.endswith("torrents/complete/Old.Show.S01.1080p") for p, _, _ in os.walk(D(".trash")))
+    assert "Old.Show.S01.1080p" in (env["cfgdir"] / "deletions.log").read_text()
+    # kept items can't be deleted through the API
+    assert client.post("/api/delete", json={"job_id": j["id"], "item_ids": [res["kept"][0]["id"]]}).json()["results"][0]["ok"] is False
+
+
+def test_torrent_folder_selection(client, env):
+    D = env["D"]
+    only = scan(client, "torrents", folders=[D("torrents/complete")])["result"]
+    assert {os.path.basename(i["folder"]) for i in only["items"] + only["kept"]} == {"complete"}
+    r = client.post("/api/scan/torrents", json={"folders": [D("torrents/torrent-meta")]}).json()
+    job = client.get(f"/api/jobs/{r['job_id']}").json()
+    while job["status"] == "running":
+        time.sleep(0.05)
+        job = client.get(f"/api/jobs/{r['job_id']}").json()
+    assert job["status"] == "error" and "selected folders" in job["error"]
+
+
+def test_empty_settings_give_friendly_errors():
+    from app import scanners
+    blank = dict(config.DEFAULTS)
+    for fn in (lambda: scanners.scan_torrents(blank, print),
+               lambda: scanners.scan_duplicates(blank, print, "tv"),
+               lambda: scanners.scan_large_tv(blank, print)):
+        with pytest.raises(ValueError, match="Settings"):
+            fn()
+
+
+def test_defaults_contain_no_server_paths():
+    flat = json.dumps(config.DEFAULTS)
+    assert config.DEFAULTS["tv_dirs"] == [] and config.DEFAULTS["torrent_dirs"] == []
+    assert "/mnt/" not in flat
+
+
+def test_old_single_torrent_dir_is_migrated(client, env):
+    original = config.SETTINGS_FILE.read_text()
+    old = json.loads(original)
+    old.pop("torrent_dirs")
+    old["torrent_dir"] = env["D"]("torrents/complete")
+    config.SETTINGS_FILE.write_text(json.dumps(old))
+    try:
+        assert config.load()["torrent_dirs"] == [env["D"]("torrents/complete")]
+        assert "torrent_dir" not in json.loads(config.SETTINGS_FILE.read_text())
+    finally:
+        config.SETTINGS_FILE.write_text(original)
+
+
+def test_torrent_folder_cannot_overlap_library(client, env):
+    got = client.get("/api/settings").json()
+    r = client.put("/api/settings", json={**got, "torrent_dirs": [env["D"]("media")]})
+    assert r.status_code == 400 and "overlaps" in r.json()["detail"]
+
+
+# ================================================================== duplicates
+def test_tv_duplicates(client):
+    res = scan(client, "dupes_tv")["result"]
+    assert [g["label"] for g in res["groups"]] == ["Big Show (2010) — S01E01"]
+    files = {f["name"]: f for f in res["items"]}
+    keep = files["Big Show (2010) - S01E01 - Pilot [WEBDL-1080p].mkv"]
+    stray = files["Big Show (2010) - S01E01 - Pilot [HDTV-720p].mkv"]
+    assert keep["best"] and keep["tracked"] is True and stray["tracked"] is False
+    cross = scan(client, "dupes_tv", cross_library=True)["result"]
+    assert len(cross["groups"]) == 1 and len(cross["groups"][0]["file_ids"]) == 3
+
+
+def test_movie_duplicates(client, env):
+    j = scan(client, "dupes_movies")
+    res = j["result"]
+    groups = {g["label"]: g for g in res["groups"]}
+    assert set(groups) == {"Movie (2020)", "Split (1999)"}
+    assert len(groups["Movie (2020)"]["file_ids"]) == 2
+    assert groups["Split (1999)"]["multipart"]
+    files = {f["name"]: f for f in res["items"]}
+    assert files["Movie (2020) [Bluray-1080p].mkv"]["tracked"] is True
+    assert files["Movie (2020) [WEBDL-720p].mp4"]["tracked"] is False
+    cross = scan(client, "dupes_movies", cross_library=True)["result"]
+    assert {g["label"]: len(g["file_ids"]) for g in cross["groups"]}["Movie (2020)"] == 3
+
+    victim = files["Movie (2020) [WEBDL-720p].mp4"]["id"]
+    d = client.post("/api/delete", json={"job_id": j["id"], "item_ids": [victim]}).json()
+    assert d["results"][0]["ok"]
+    assert not os.path.exists(env["D"]("media/movies/Movie (2020)/Movie (2020) [WEBDL-720p].mp4"))
+
+
+def test_delete_guards(client, env):
+    D = env["D"]
+    for path in (D("torrents/complete/New.Movie.2026"), D("media/movies/../../torrents"), D("media/movies")):
+        with pytest.raises(PermissionError):
+            fsops.remove_path(path, [D("media/movies")], {})
+    large_job = scan(client, "large_tv")
+    assert client.post("/api/delete", json={"job_id": large_job["id"], "item_ids": ["0"]}).status_code == 400
+
+
+# ================================================================== large TV + Sonarr actions
+def test_large_tv_and_sonarr_actions(client):
+    res = scan(client, "large_tv", min_gb=50)["result"]
+    hd = next(i for i in res["items"] if i["library"].endswith("/tv"))
+    uhd = next(i for i in res["items"] if i["library"].endswith("/tv-uhd"))
+    assert hd["sonarr"]["id"] == 7 and hd["sonarr"]["link"].endswith("/series/big-show")
+    assert uhd["sonarr"] is None  # 4K copy must never be matched to the HD Sonarr
+
+    CALLS.clear()
+    r = client.post("/api/sonarr/delete-season", json={"instance": "Sonarr", "series_id": 7, "season_number": 1})
+    assert r.json()["deleted_files"] == 1
+    put = next(b for _, m, p, _, b in CALLS if m == "PUT" and p == "/api/v3/series/7")
+    bulk = next(b for _, m, p, _, b in CALLS if p == "/api/v3/episodefile/bulk")
+    assert put["seasons"][0]["monitored"] is False and put["seasons"][1]["monitored"] is True
+    assert bulk == {"episodeFileIds": [100]}
+
+    CALLS.clear()
+    r = client.post("/api/sonarr/delete-series", json={"instance": "Sonarr", "series_id": 7,
+                                                        "delete_files": True, "add_exclusion": True})
+    _, m, p, q, _ = CALLS[0]
+    assert r.status_code == 200 and m == "DELETE" and p == "/api/v3/series/7"
+    assert q == {"deleteFiles": ["true"], "addImportListExclusion": ["true"]}
+    assert client.post("/api/sonarr/delete-series", json={"instance": "Nope", "series_id": 7}).status_code == 502
+
+
+# ================================================================== settings UI backend
+def test_api_keys_are_masked_and_kept(client, env):
+    got = client.get("/api/settings").json()
+    key = got["sonarr_instances"][0]["api_key"]
+    assert key.startswith(config.MASK) and "k" not in key.replace(config.MASK, "")[:-1]
+    # re-saving the masked settings must keep the real key
+    r = client.put("/api/settings", json=got)
+    assert r.status_code == 200 and "settings" in r.json()
+    assert config.load()["sonarr_instances"][0]["api_key"] == "k"
+    assert all(x["ok"] for x in client.post("/api/arr/test").json())
+
+
+def test_instances_get_ids_and_require_key(client, env):
+    got = client.get("/api/settings").json()
+    assert got["sonarr_instances"][0]["id"]
+    bad = json.loads(json.dumps(got))
+    bad["radarr_instances"].append({"id": "new1", "name": "Radarr 4K", "url": "http://x:7878", "api_key": ""})
+    assert "API key" in client.put("/api/settings", json=bad).json()["detail"]
+    bad["radarr_instances"][-1].update(api_key="abc", url="x:7878")
+    assert "http" in client.put("/api/settings", json=bad).json()["detail"]
+    dup = json.loads(json.dumps(got))
+    dup["sonarr_instances"].append({**dup["sonarr_instances"][0], "id": "other", "api_key": "zz"})
+    assert "both called" in client.put("/api/settings", json=dup).json()["detail"]
+
+
+def test_settings_normalise_and_trash_rules(client, env):
+    D = env["D"]
+    got = client.get("/api/settings").json()
+    s = {**got, "video_extensions": ["MKV", " .mp4", "mkv"], "tv_dirs": got["tv_dirs"] + [got["tv_dirs"][0] + "/"]}
+    stored = client.put("/api/settings", json=s).json()["settings"]
+    assert stored["video_extensions"] == [".mkv", ".mp4"]
+    assert stored["tv_dirs"] == got["tv_dirs"]
+    r = client.put("/api/settings", json={**got, "trash_dir": D("torrents/complete/.trash")})
+    assert r.status_code == 400 and "inside" in r.json()["detail"]
+    r = client.put("/api/settings", json={**got, "movie_dirs": got["movie_dirs"] + [got["tv_dirs"][0]]})
+    assert r.status_code == 400
+    warn = client.put("/api/settings", json={**got, "tv_dirs": got["tv_dirs"] + ["/nope/missing"]}).json()["warnings"]
+    assert any("/nope/missing" in w for w in warn)
+    client.put("/api/settings", json=got)
+
+
+def test_folder_browser_stays_inside_root(client, env, monkeypatch):
+    import app.main as main
+    root = os.path.realpath(env["D"]("media"))
+    monkeypatch.setattr(main, "BROWSE_ROOT", root)
+    r = client.get("/api/fs/dirs").json()
+    assert r["path"] == root and r["parent"] is None and "tv" in r["dirs"]
+    r = client.get("/api/fs/dirs", params={"path": root + "/tv"}).json()
+    assert r["parent"] == root and "Big Show (2010)" in r["dirs"]
+    for escape in ("/", root + "/../..", env["D"]("torrents")):
+        assert client.get("/api/fs/dirs", params={"path": escape}).json()["path"] == root
+    assert client.get("/api/fs/dirs", params={"path": root + "/missing"}).status_code == 404
+    assert TestClient(app).get("/api/fs/dirs").status_code == 401
+
+
+def test_probe_suggests_local_folders(client, env, arr_ports):
+    D = env["D"]
+    sonarr_url = f"http://127.0.0.1:{arr_ports['Sonarr']}"
+    r = client.post("/api/arr/probe", json={"kind": "sonarr", "url": sonarr_url, "api_key": "k"}).json()
+    assert r["app"] == "Sonarr"
+    sug = {f["remote"]: f["suggested_local"] for f in r["root_folders"]}
+    assert sug["/tv"] == D("media/tv")                    # non-4K flavour
+    assert sug["/data/media/tv-uhd"] == D("media/tv-uhd")   # matching path tail
+    r4k = client.post("/api/arr/probe", json={"kind": "sonarr", "url": sonarr_url, "api_key": "k", "is_4k": True}).json()
+    assert {f["remote"]: f["suggested_local"] for f in r4k["root_folders"]}["/tv"] == D("media/tv-uhd")
+    # masked key + id resolves to the stored key
+    inst = client.get("/api/settings").json()["sonarr_instances"][0]
+    r = client.post("/api/arr/probe", json={"kind": "sonarr", "url": sonarr_url, "api_key": inst["api_key"], "id": inst["id"]})
+    assert r.status_code == 200
+    # wrong app / wrong key / no key
+    wrong = client.post("/api/arr/probe", json={"kind": "radarr", "url": sonarr_url, "api_key": "k"})
+    assert wrong.status_code == 502 and "not Radarr" in wrong.json()["detail"]
+    assert client.post("/api/arr/probe", json={"kind": "sonarr", "url": sonarr_url, "api_key": "bad"}).status_code == 502
+    assert client.post("/api/arr/probe", json={"kind": "sonarr", "url": sonarr_url, "api_key": ""}).status_code == 400
+
+
+def test_old_settings_without_ids_keep_their_keys(client, env):
+    """Settings saved by the first version have instances without ids."""
+    original = config.SETTINGS_FILE.read_text()
+    old = json.loads(original)
+    for k in config.INSTANCE_KEYS:
+        for inst in old[k]:
+            inst.pop("id", None)
+            inst.pop("is_4k", None)
+    config.SETTINGS_FILE.write_text(json.dumps(old))
+    try:
+        first = client.get("/api/settings").json()
+        second = client.get("/api/settings").json()
+        assert first["sonarr_instances"][0]["id"] == second["sonarr_instances"][0]["id"]
+        assert client.put("/api/settings", json=second).status_code == 200
+        assert config.load()["sonarr_instances"][0]["api_key"] == "k"
+    finally:
+        config.SETTINGS_FILE.write_text(original)
+
+
+def test_age_ignores_folder_timestamps(tmp_path):
+    """A folder touched today (file renamed/removed inside) but holding old files is still old."""
+    item = tmp_path / "Some.Torrent"
+    mk(str(item / "a.mkv"), 1000, 30)
+    mk(str(item / "sub" / "b.nfo"), 10, 40)
+    os.utime(item, None)          # folder itself modified just now
+    os.utime(item / "sub", None)
+    st = fsops.tree_stats(str(item))
+    assert (time.time() - st["newest_mtime"]) / 86400 > 29
+    assert st["newest_path"].endswith("a.mkv")
+    empty = tmp_path / "Empty"
+    empty.mkdir()
+    assert fsops.tree_stats(str(empty))["newest_mtime"] > time.time() - 60

@@ -1,0 +1,245 @@
+"""Minimal Sonarr / Radarr v3 API client (works with Sonarr v3/v4 and Radarr v3+)."""
+import json
+import os
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
+class ArrError(Exception):
+    pass
+
+
+def request(inst: dict, method: str, path: str, params=None, body=None, timeout=60):
+    url = inst["url"].rstrip("/") + "/api/v3" + path
+    if params:
+        url += "?" + urlencode(params)
+    data = json.dumps(body).encode() if body is not None else None
+    req = Request(url, data=data, method=method, headers={
+        "X-Api-Key": inst.get("api_key", ""),
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    })
+    try:
+        with urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else None
+    except HTTPError as e:
+        detail = e.read().decode(errors="replace")[:300]
+        raise ArrError(f"{inst['name']}: HTTP {e.code} on {method} {path}: {detail}") from None
+    except URLError as e:
+        raise ArrError(f"{inst['name']}: cannot reach {inst['url']} ({e.reason})") from None
+
+
+# ---------- path mapping ----------
+
+def _norm(p: str) -> str:
+    return os.path.normpath(p).rstrip("/") if p else p
+
+
+def remote_to_local(path: str, inst: dict) -> str:
+    path = _norm(path)
+    for m in sorted(inst.get("path_mappings", []), key=lambda m: -len(m["remote"])):
+        r = _norm(m["remote"])
+        if path == r or path.startswith(r + "/"):
+            return _norm(m["local"]) + path[len(r):]
+    return path
+
+
+def _owns_local(inst: dict, local_path: str) -> bool:
+    for m in inst.get("path_mappings", []):
+        lp = _norm(m["local"])
+        if local_path == lp or local_path.startswith(lp + "/"):
+            return True
+    return False
+
+
+def find_instance(cfg: dict, kind: str, name: str) -> dict:
+    for inst in cfg.get(f"{kind}_instances", []):
+        if inst["name"] == name:
+            return inst
+    raise ArrError(f"no {kind} instance named '{name}'")
+
+
+def test_all(cfg: dict) -> list[dict]:
+    out = []
+    for kind in ("sonarr", "radarr"):
+        for inst in cfg.get(f"{kind}_instances", []):
+            try:
+                st = request(inst, "GET", "/system/status", timeout=10)
+                out.append({"kind": kind, "name": inst["name"], "ok": True,
+                            "detail": f"{st.get('appName', kind)} {st.get('version', '?')}"})
+            except ArrError as e:
+                out.append({"kind": kind, "name": inst["name"], "ok": False, "detail": str(e)})
+    return out
+
+
+# ---------- Sonarr ----------
+
+class SeriesIndex:
+    """Maps local folder paths -> Sonarr series across all configured instances."""
+
+    def __init__(self, cfg: dict):
+        self.by_path: dict[str, dict] = {}
+        self.by_name: dict[str, list[dict]] = {}
+        self.errors: list[str] = []
+        self._tracked: dict[tuple, set] = {}
+        for inst in cfg.get("sonarr_instances", []):
+            try:
+                series = request(inst, "GET", "/series")
+            except ArrError as e:
+                self.errors.append(str(e))
+                continue
+            for s in series:
+                local = remote_to_local(s["path"], inst)
+                entry = {"inst": inst, "series": s}
+                self.by_path[local] = entry
+                self.by_name.setdefault(os.path.basename(local), []).append(entry)
+
+    def lookup(self, local_path: str) -> dict | None:
+        p = _norm(local_path)
+        if p in self.by_path:
+            return self.by_path[p]
+        # Fallback: same folder name. Only trust it when the instance's mappings cover
+        # this path, or the instance has no mappings at all. Otherwise a 4K copy of a
+        # show could be matched to the HD Sonarr, and deleting it there would remove the wrong series.
+        cands = self.by_name.get(os.path.basename(p), [])
+        owned = [c for c in cands if _owns_local(c["inst"], p)]
+        if len(owned) == 1:
+            return owned[0]
+        unmapped = [c for c in cands if not c["inst"].get("path_mappings")]
+        if not owned and len(unmapped) == 1:
+            return unmapped[0]
+        return None
+
+    def tracked_files(self, entry: dict) -> set[str]:
+        """Local paths of episode files Sonarr is tracking for this series."""
+        key = (entry["inst"]["name"], entry["series"]["id"])
+        if key not in self._tracked:
+            files = request(entry["inst"], "GET", "/episodefile", {"seriesId": entry["series"]["id"]})
+            self._tracked[key] = {remote_to_local(f["path"], entry["inst"]) for f in files if f.get("path")}
+        return self._tracked[key]
+
+
+def series_summary(entry: dict) -> dict:
+    inst, s = entry["inst"], entry["series"]
+    stats = s.get("statistics", {})
+    base = (inst.get("public_url") or inst["url"]).rstrip("/")
+    return {
+        "instance": inst["name"],
+        "id": s["id"],
+        "title": s.get("title"),
+        "year": s.get("year"),
+        "status": s.get("status"),
+        "monitored": s.get("monitored"),
+        "size_on_disk": stats.get("sizeOnDisk"),
+        "episode_files": stats.get("episodeFileCount"),
+        "link": f"{base}/series/{s.get('titleSlug', '')}",
+        "seasons": {
+            str(se["seasonNumber"]): {
+                "monitored": se.get("monitored"),
+                "size_on_disk": se.get("statistics", {}).get("sizeOnDisk"),
+                "episode_files": se.get("statistics", {}).get("episodeFileCount"),
+            }
+            for se in s.get("seasons", [])
+        },
+    }
+
+
+def sonarr_delete_series(inst: dict, series_id: int, delete_files: bool, add_exclusion: bool):
+    request(inst, "DELETE", f"/series/{int(series_id)}", {
+        "deleteFiles": str(bool(delete_files)).lower(),
+        "addImportListExclusion": str(bool(add_exclusion)).lower(),
+    })
+
+
+def sonarr_delete_season(inst: dict, series_id: int, season_number: int, unmonitor: bool = True) -> int:
+    series_id, season_number = int(series_id), int(season_number)
+    files = request(inst, "GET", "/episodefile", {"seriesId": series_id})
+    ids = [f["id"] for f in files if f.get("seasonNumber") == season_number]
+
+    if unmonitor:
+        # Unmonitor first so Sonarr doesn't immediately try to re-grab the season.
+        series = request(inst, "GET", f"/series/{series_id}")
+        for se in series.get("seasons", []):
+            if se["seasonNumber"] == season_number:
+                se["monitored"] = False
+        request(inst, "PUT", f"/series/{series_id}", body=series)
+        eps = request(inst, "GET", "/episode", {"seriesId": series_id, "seasonNumber": season_number})
+        ep_ids = [e["id"] for e in eps]
+        if ep_ids:
+            request(inst, "PUT", "/episode/monitor", body={"episodeIds": ep_ids, "monitored": False})
+
+    if ids:
+        request(inst, "DELETE", "/episodefile/bulk", body={"episodeFileIds": ids})
+    return len(ids)
+
+
+# ---------- Radarr ----------
+
+def radarr_tracked_files(cfg: dict, errors: list) -> set[str]:
+    tracked = set()
+    for inst in cfg.get("radarr_instances", []):
+        try:
+            for m in request(inst, "GET", "/movie"):
+                mf = m.get("movieFile") or {}
+                if mf.get("path"):
+                    tracked.add(remote_to_local(mf["path"], inst))
+        except ArrError as e:
+            errors.append(str(e))
+    return tracked
+
+
+# ---------- connection probe (used by the Settings page before saving) ----------
+
+def _tail_score(remote: str, local: str) -> int:
+    """How many trailing path components match, case-insensitively."""
+    r = [p.lower() for p in _norm(remote).split("/") if p]
+    lo = [p.lower() for p in _norm(local).split("/") if p]
+    n = 0
+    while n < min(len(r), len(lo)) and r[-1 - n] == lo[-1 - n]:
+        n += 1
+    return n
+
+
+def _is_4k_path(p: str) -> bool:
+    low = p.lower()
+    return "4k" in low or "uhd" in low or "2160" in low
+
+
+def suggest_local(remote: str, candidates: list[str], is_4k: bool) -> str | None:
+    """Best guess at the local folder for an *arr root folder.
+
+    1. A strong path match: 2+ trailing folders equal (remote /data/media/tv -> local /data/media/tv).
+    2. Otherwise only consider libraries of the instance's flavour (4K/UHD in the name or not),
+       and take the one whose last folder matches, or the only one of that flavour.
+    """
+    if not candidates:
+        return None
+    scored = sorted(((_tail_score(remote, c), c) for c in candidates), reverse=True)
+    if scored[0][0] >= 2 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+        return scored[0][1]
+    flavour = [c for c in candidates if _is_4k_path(c) == is_4k] or candidates
+    scored = sorted(((_tail_score(remote, c), c) for c in flavour), reverse=True)
+    if scored[0][0] > 0 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
+        return scored[0][1]
+    return flavour[0] if len(flavour) == 1 else None
+
+
+def probe(kind: str, url: str, api_key: str, is_4k: bool, cfg: dict) -> dict:
+    inst = {"name": kind.capitalize(), "url": url, "api_key": api_key}
+    status = request(inst, "GET", "/system/status", timeout=10)
+    app_name = (status.get("appName") or "").lower()
+    if app_name and app_name != kind:
+        raise ArrError(f"That URL is {status.get('appName')}, not {kind.capitalize()}")
+    roots = request(inst, "GET", "/rootfolder", timeout=10) or []
+    libs = cfg["tv_dirs"] if kind == "sonarr" else cfg["movie_dirs"]
+    return {
+        "app": status.get("appName", kind.capitalize()),
+        "version": status.get("version", "?"),
+        "root_folders": [
+            {"remote": r["path"], "free_space": r.get("freeSpace"),
+             "suggested_local": suggest_local(r["path"], libs, is_4k)}
+            for r in roots if r.get("path")
+        ],
+    }

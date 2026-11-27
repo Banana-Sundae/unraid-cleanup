@@ -1,1 +1,133 @@
-# unraid-cleanup
+# Unraid Cleanup
+
+A small web app, protected by a login, for freeing space on an Unraid server.
+
+| Tab | What it does | How it deletes |
+|---|---|---|
+| **Old torrents** | Lists items in your torrent folders (e.g. a downloads folder and a cross-seed folder) whose *newest* file is older than N days (default 14), biggest first | You pick, it confirms, then deletes (or moves to trash) |
+| **Duplicates** | TV: the same `SxxEyy` twice in one show. Movies: more than one video file in one movie folder. Optional HD↔4K cross-library mode | You pick, it confirms, then deletes (or moves to trash) |
+| **Large TV folders** | Shows over N GB (default 50), with a per-season breakdown, matched to Sonarr | **Only through the Sonarr API**: delete the series, or delete one season's files and unmonitor it |
+| **Disk usage (ncdu)** | The real `ncdu` in your browser | ncdu's own `d` key |
+
+Nothing is deleted without a confirm dialog. Every deletion is written to `/config/deletions.log`.
+
+---
+
+## Install on Unraid
+
+GitHub builds the image automatically on every push to `main` and publishes it to
+`ghcr.io/banana-sundae/unraid-cleanup:latest`.
+
+### Option A: Unraid template (recommended)
+
+1. Open an Unraid terminal (the `>_` icon top right) and run:
+   ```bash
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-unraid-cleanup.xml https://raw.githubusercontent.com/Banana-Sundae/unraid-cleanup/main/unraid/unraid-cleanup.xml
+   ```
+2. **Docker** tab → **Add Container** → **Template** dropdown → pick **unraid-cleanup** under *User templates*.
+3. Check the three fields, then click **Apply**:
+   * **Web UI port**: `8080` (change it if something else uses 8080)
+   * **Appdata**: `/mnt/user/appdata/unraid-cleanup`
+   * **Data share**: the share holding your media and downloads, e.g. `/mnt/user/media`. Inside the app it appears as `/data`
+4. Click the container icon → **WebUI**. You'll be sent to **Create account** (first start only).
+5. Work through **Settings** in the sidebar (see [Settings](#settings) below).
+
+Updates: the Docker tab shows "update ready" when a new image is published. Click it, or use **Check for Updates**.
+
+### Option B: docker compose (Compose Manager plugin, or the CLI)
+
+Use [`docker-compose.yml`](docker-compose.yml) as-is:
+```bash
+docker compose up -d
+```
+
+### Option C: build on the server from source
+```bash
+git clone https://github.com/Banana-Sundae/unraid-cleanup.git && cd unraid-cleanup && docker build -t unraid-cleanup .
+```
+Then follow Option A, but set **Repository** to `unraid-cleanup`.
+
+---
+
+## Login
+
+* On first start every page redirects to **Create account**. The username and password you choose are stored in `/config/auth.json` (in the Appdata folder). The password is hashed with scrypt and a random salt and never stored in plain text. The file is `chmod 600`.
+* Sessions last 7 days, in an HttpOnly, SameSite=Strict cookie.
+* After 5 failed logins from one IP within 5 minutes, that IP must wait.
+* **Settings → Security** changes the username/password. This signs out every other device.
+* **Forgot the password?** Delete `/mnt/user/appdata/unraid-cleanup/auth.json` and reload the page. You'll be asked to create an account again. Your settings are kept.
+* ncdu runs on the container's loopback interface only. It is reachable only through `/ncdu/` in the app, behind the same login.
+* Until you create the account, anyone who can reach the port could create it. Do the setup right after the first start. Don't expose this app to the internet; use a VPN (e.g. WireGuard or Tailscale) for remote access.
+
+---
+
+## Settings
+
+Everything is set from **Settings** in the sidebar. Nothing about your server is built into the app: a new install starts with no folders, and everything you choose is stored only in `/config/settings.json` in your appdata folder.
+
+| Page | What's there |
+|---|---|
+| **Media libraries** | TV and movie library folders (picked with a folder browser), and which file extensions count as video |
+| **Torrents** | One or more torrent folders (e.g. a downloads folder and a cross-seed folder), how many days before items count as old, names to always skip |
+| **Cleanup rules** | Trash folder on/off, large-folder size threshold, where ncdu opens |
+| **Connections** | Sonarr and Radarr instances. Add as many as you like, e.g. a separate 4K Sonarr |
+| **Security** | Change the username/password |
+| **Advanced** | All settings as raw JSON |
+
+The first three pages share a **Save changes** button at the top. If you try to leave with unsaved edits, the app asks first. Connections save as soon as you click **Save** in their dialog.
+
+### Adding Sonarr / Radarr
+
+1. **Settings → Connections → Add Sonarr**.
+2. Enter a name, the URL as this container can reach it (e.g. `http://<unraid-ip>:8989`) and the API key (Sonarr → Settings → General → Security). Turn on **4K instance** if it's your 4K Sonarr.
+3. Click **Test**. The app connects, reads Sonarr's root folders, and adds a **path mapping** for each one with a suggested local folder (highlighted). Check each suggestion, or pick the right folder with **Browse…**, then **Save**.
+4. Repeat for a 4K instance and for Radarr.
+
+A path mapping links how a folder looks in Sonarr's container (*remote*, e.g. `/tv`) to how it looks here (*local*, e.g. `/data/media/tv`). Without the right mapping, shows appear as "not in Sonarr".
+If a show doesn't match through the mappings, the app falls back to matching the folder name. It only does that when no other instance's mappings cover the folder, so a 4K copy can never be matched to (and deleted from) the HD Sonarr.
+
+API keys are stored in `settings.json` (`chmod 600`) and are never sent back to the browser in full. The pages only show the last 4 characters.
+
+### Sonarr API calls used (v3 API, works on Sonarr v3 and v4)
+
+| Action | Calls |
+|---|---|
+| Match folders | `GET /api/v3/series` |
+| Mark tracked duplicate | `GET /api/v3/episodefile?seriesId=` |
+| Delete series | `DELETE /api/v3/series/{id}?deleteFiles=true&addImportListExclusion=…` |
+| Delete a season | `PUT /api/v3/series/{id}` (season unmonitored) → `PUT /api/v3/episode/monitor` → `DELETE /api/v3/episodefile/bulk` |
+
+---
+
+## Testing it safely
+
+**1. Automated tests (any machine with Python 3.12+):**
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest && .venv/bin/pytest -q
+```
+These build a fake library with sparse files, run a fake Sonarr/Radarr, and exercise setup/login, every scan, deletes, path guards and the Sonarr calls. GitHub Actions runs them before building each image.
+
+**2. On Unraid, before deleting anything real:**
+1. In **Settings → Cleanup rules**, turn on **Move files to a trash folder** and click **Save changes**. Deletes now *move* files there instead, and the banner at the top confirms it.
+2. Run each scan and sanity-check the lists. Scans only read files.
+3. Delete one small item from each tab. Check it appears under `.cleanup-trash/<date>/…` and in `/mnt/user/appdata/unraid-cleanup/deletions.log`.
+4. For Sonarr, pick a show you don't mind losing. Try **Delete season files…** first, then check Sonarr shows the season unmonitored with no files.
+5. When you're happy, empty the trash folder yourself. You can also turn the trash folder off to delete permanently.
+
+---
+
+## Things worth knowing
+
+* **Hardlinks.** If torrents are hardlinked into your library (the TRaSH-guides layout), deleting the torrent copy frees nothing until the library copy goes too. The torrent tab's **Frees** column accounts for this, and both tabs mark hardlinked files.
+* **Torrent clients.** This removes files, not torrents. Anything still loaded in your client will show "missing files". Use the client's seeding limits to remove torrents, or remove them there first. Don't add a folder that only holds `.torrent` files.
+* **Cross-seeds.** If a cross-seed is hardlinked to a download, deleting only one of them frees nothing. The **Frees** figure counts that space only when both are selected.
+* **Duplicates.** Sonarr and Radarr only track one file per episode or movie. The `untracked` copy is the stray. **Auto-select: untracked only** picks just those.
+* **ncdu deletes** are immediate and skip the trash folder.
+
+## Environment variables
+
+| Var | Default | |
+|---|---|---|
+| `WEB_PORT` | 8080 | UI port inside the container |
+| `NCDU_ROOT` | `/data` | ncdu and the folder picker can't go outside this folder |
+| `CONFIG_DIR` | `/config` | settings.json, auth.json, deletions.log |

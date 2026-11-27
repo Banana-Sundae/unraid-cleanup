@@ -1,0 +1,463 @@
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function fmt(bytes) {
+  if (bytes == null) return "—";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, n = bytes;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i >= 3 ? 2 : i ? 1 : 0)} ${u[i]}`;
+}
+const stat = (label, value) => `<div class="stat"><b>${value}</b><span>${esc(label)}</span></div>`;
+const warnings = (ws) => (ws || []).map((w) => `<div class="warn">${esc(w)}</div>`).join("");
+
+async function api(path, opts = {}) {
+  const init = { method: opts.method || "GET", headers: {} };
+  if (opts.body !== undefined) {
+    init.body = JSON.stringify(opts.body);
+    init.headers["Content-Type"] = "application/json";
+  }
+  const r = await fetch(path, init);
+  if (r.status === 401) { location.href = "/login"; throw new Error("Logged out"); }
+  const text = await r.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!r.ok) throw new Error((data && data.detail) || `HTTP ${r.status}`);
+  return data;
+}
+
+function setStatus(el, msg, err = false) { el.textContent = msg; el.classList.toggle("err", err); }
+
+async function pollJob(jobId, statusEl) {
+  for (;;) {
+    const job = await api(`/api/jobs/${jobId}`);
+    if (job.status === "done") { setStatus(statusEl, `Scan finished ${new Date(job.finished * 1000).toLocaleTimeString()}`); return job; }
+    if (job.status === "error") { setStatus(statusEl, `Scan failed: ${job.error}`, true); throw new Error(job.error); }
+    setStatus(statusEl, `Scanning… ${job.progress}`);
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+async function runScan(kind, body, statusEl, button) {
+  button.disabled = true;
+  try {
+    const { job_id } = await api(`/api/scan/${kind}`, { method: "POST", body });
+    return await pollJob(job_id, statusEl);
+  } catch (e) {
+    setStatus(statusEl, e.message, true);
+    return null;
+  } finally { button.disabled = false; }
+}
+
+// ---------------------------------------------------------------- confirm dialog
+function confirmDialog(title, html, okLabel = "Confirm", danger = true) {
+  const dlg = $("#dlg");
+  $("#dlg-title").textContent = title;
+  $("#dlg-body").innerHTML = html;
+  const ok = $("#dlg-ok");
+  ok.textContent = okLabel;
+  ok.className = danger ? "danger" : "primary";
+  dlg.showModal();
+  return new Promise((resolve) => {
+    dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok" ? $("#dlg-body") : null), { once: true });
+  });
+}
+
+async function deleteFromJob(job, ids, statusEl) {
+  const res = await api("/api/delete", { method: "POST", body: { job_id: job.id, item_ids: ids } });
+  const failed = res.results.filter((r) => !r.ok);
+  const okIds = new Set(res.results.filter((r) => r.ok).map((r) => r.id));
+  for (const it of job.result.items) if (okIds.has(it.id)) it.deleted = true;
+  setStatus(statusEl, `Removed ${okIds.size} item(s), ~${fmt(res.freed_estimate)} freed` +
+    (failed.length ? ` — ${failed.length} failed: ${failed.map((f) => f.detail).join("; ")}` : ""), failed.length > 0);
+}
+
+// ---------------------------------------------------------------- routing
+let INFO = {}, SETTINGS = {};
+const PAGE_TITLES = {
+  torrents: "Old torrents", dupes: "Duplicates", large: "Large TV folders", ncdu: "Disk usage",
+  "settings/libraries": "Settings › Media libraries", "settings/torrents": "Settings › Torrents",
+  "settings/cleanup": "Settings › Cleanup rules", "settings/connections": "Settings › Connections",
+  "settings/security": "Settings › Security", "settings/advanced": "Settings › Advanced",
+};
+const DRAFT_PAGES = ["settings/libraries", "settings/torrents", "settings/cleanup"];
+let currentPage = null;
+
+function route() {
+  let page = location.hash.replace(/^#\/?/, "") || "torrents";
+  if (page === "settings") page = "settings/libraries";
+  if (!PAGE_TITLES[page]) page = "torrents";
+  // Leaving the editable settings pages with unsaved edits?
+  if (currentPage && DRAFT_PAGES.includes(currentPage) && !DRAFT_PAGES.includes(page) &&
+      window.settingsDirty && window.settingsDirty()) {
+    if (!confirm("You have unsaved settings changes. Leave without saving?")) {
+      history.replaceState(null, "", `#/${currentPage}`);
+      return;
+    }
+    window.settingsDiscard();
+  }
+  currentPage = page;
+  $$(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${page}`));
+  $$("#sidebar nav a").forEach((a) => {
+    const target = a.dataset.page;
+    a.classList.toggle("active", target === page || (target === "settings" && page.startsWith("settings/")));
+  });
+  $("#sidebar").classList.toggle("in-settings", page.startsWith("settings/"));
+  $("#page-title").textContent = PAGE_TITLES[page];
+  $("#settings-actions").hidden = !DRAFT_PAGES.includes(page);
+  document.title = `${PAGE_TITLES[page]} · Unraid Cleanup`;
+  if (window.onSettingsPage) window.onSettingsPage(page);
+}
+window.addEventListener("hashchange", route);
+
+// ================================================================= TORRENTS
+let tJob = null;
+const T_OFF_KEY = "uc.torrentFoldersOff";
+const baseName = (p) => p.replace(/\/+$/, "").split("/").pop() || p;
+
+function renderTorrentFolders() {
+  const dirs = (SETTINGS && SETTINGS.torrent_dirs) || [];
+  const off = new Set(JSON.parse(localStorage.getItem(T_OFF_KEY) || "[]"));
+  $("#t-folders").innerHTML = dirs.length
+    ? dirs.map((d) => `<label class="pick" title="${esc(d)}"><input type="checkbox" class="t-folder" value="${esc(d)}"
+        ${off.has(d) ? "" : "checked"}> ${esc(baseName(d))}</label>`).join("")
+    : `<span class="warn-text">No torrent folders yet.</span>`;
+  $$(".t-folder").forEach((c) => c.addEventListener("change", () => {
+    const now = new Set(JSON.parse(localStorage.getItem(T_OFF_KEY) || "[]"));
+    if (c.checked) now.delete(c.value); else now.add(c.value);
+    localStorage.setItem(T_OFF_KEY, JSON.stringify([...now]));
+  }));
+}
+
+$("#t-scan").addEventListener("click", async () => {
+  const folders = $$(".t-folder:checked").map((c) => c.value);
+  if (!(SETTINGS.torrent_dirs || []).length) {
+    return setStatus($("#t-status"), "Add your torrent folders in Settings › Torrents first.", true);
+  }
+  if (!folders.length) return setStatus($("#t-status"), "Tick at least one folder to scan.", true);
+  const job = await runScan("torrents", { max_age_days: Number($("#t-age").value), folders }, $("#t-status"), $("#t-scan"));
+  if (job) { tJob = job; renderTorrents(); }
+});
+
+// Space freed by deleting a set of items, counting files shared between torrent items
+// (a download and its cross-seed) only when every item holding them is gone.
+function tFrees(ids) {
+  const byId = Object.fromEntries(tJob.result.items.map((i) => [i.id, i]));
+  const gone = new Set([...ids, ...tJob.result.items.filter((i) => i.deleted).map((i) => i.id)]);
+  const before = new Set(tJob.result.items.filter((i) => i.deleted).map((i) => i.id));
+  const groupSize = (set) => (tJob.result.shared_groups || [])
+    .filter((g) => g.items.every((k) => set.has(k))).reduce((a, g) => a + g.size, 0);
+  return [...ids].reduce((a, k) => a + (byId[k] && !byId[k].deleted ? byId[k].freeable : 0), 0)
+    + groupSize(gone) - groupSize(before);
+}
+
+function renderTorrents() {
+  const { items, kept = [], summary, warnings: ws } = tJob.result;
+  const many = (summary.folders || []).length > 1;
+  $("#t-summary").innerHTML = warnings(ws) +
+    stat(`items older than ${summary.max_age_days} days`, summary.matched) +
+    stat("total size", fmt(summary.matched_size)) +
+    stat("space freed if all deleted", fmt(summary.matched_freeable)) +
+    stat("newer items kept", `${summary.newer_kept} (${fmt(summary.newer_kept_size)})`);
+
+  if (!items.length) {
+    $("#t-results").innerHTML = `<p class="muted">Nothing older than ${summary.max_age_days} days.${kept.length ? " See what was kept back below." : ""}</p>`;
+    $("#t-actions").hidden = true;
+  } else {
+    $("#t-results").innerHTML = `<table class="sticky-head"><thead><tr>
+        <th style="width:32px"><input type="checkbox" id="t-all" title="Select all"></th><th>Name</th>
+        <th class="num">Size</th><th class="num">Frees</th><th class="num">Files</th><th class="num">Age (days)</th></tr></thead><tbody>
+      ${items.map((it) => `<tr class="${it.deleted ? "deleted" : ""}">
+        <td><input type="checkbox" class="t-sel" value="${it.id}" ${it.deleted ? "disabled" : ""}></td>
+        <td class="name">${it.is_dir ? "📁" : "📄"} ${esc(it.name)}
+          ${many ? `<span class="badge" title="${esc(it.folder)}">${esc(baseName(it.folder))}</span>` : ""}
+          ${it.linked_library ? `<span class="badge link" title="Also hardlinked outside the scanned folders (usually your library) — deleting this copy doesn't free that space">${it.linked_library} hardlinked elsewhere</span>` : ""}
+          ${it.shared_size ? `<span class="badge tracked" title="Hardlinked with another torrent item (e.g. a cross-seed). Freed only when both are deleted.">shares ${fmt(it.shared_size)}</span>` : ""}</td>
+        <td class="num">${fmt(it.size)}</td><td class="num">${fmt(it.freeable)}</td>
+        <td class="num">${it.files}</td><td class="num">${it.age_days}</td></tr>`).join("")}
+      </tbody></table>`;
+    $("#t-all").addEventListener("change", (e) => tSetAll(e.target.checked));
+    $$(".t-sel").forEach((c) => c.addEventListener("change", tSel));
+    $("#t-actions").hidden = false;
+  }
+
+  $("#t-kept").innerHTML = kept.length ? `<details class="kept">
+      <summary>Kept back: ${kept.length} item${kept.length === 1 ? "" : "s"} newer than ${summary.max_age_days} days (${fmt(summary.newer_kept_size)})</summary>
+      <table><thead><tr><th>Name</th><th class="num">Size</th><th class="num">Age (days)</th><th>Newest file (why it's kept)</th></tr></thead><tbody>
+      ${kept.slice(0, 500).map((k) => `<tr><td class="name">${esc(k.name)}
+          ${many ? `<span class="badge">${esc(baseName(k.folder))}</span>` : ""}</td>
+        <td class="num">${fmt(k.size)}</td><td class="num">${k.age_days}</td>
+        <td class="name muted small">${esc(k.newest_file)}</td></tr>`).join("")}
+      </tbody></table>${kept.length > 500 ? `<p class="muted small">Showing the newest 500.</p>` : ""}</details>` : "";
+  tSel();
+}
+function tSetAll(on) {
+  $$(".t-sel:not(:disabled)").forEach((c) => (c.checked = on));
+  tSel();
+}
+$("#t-selall").addEventListener("click", () => tSetAll(true));
+$("#t-selnone").addEventListener("click", () => tSetAll(false));
+function tSelected() {
+  const ids = new Set($$(".t-sel:checked").map((c) => c.value));
+  return tJob.result.items.filter((it) => ids.has(it.id));
+}
+function tSel() {
+  if (!tJob) return;
+  const s = tSelected();
+  const boxes = $$(".t-sel:not(:disabled)");
+  if ($("#t-all")) {
+    $("#t-all").checked = boxes.length > 0 && boxes.every((c) => c.checked);
+    $("#t-all").indeterminate = s.length > 0 && !$("#t-all").checked;
+  }
+  $("#t-selinfo").textContent = `${s.length} selected · ${fmt(s.reduce((a, x) => a + x.size, 0))} · frees ~${fmt(tFrees(new Set(s.map((x) => x.id))))}`;
+  $("#t-delete").disabled = !s.length;
+}
+$("#t-delete").addEventListener("click", async () => {
+  const s = tSelected();
+  const frees = tFrees(new Set(s.map((x) => x.id)));
+  const ok = await confirmDialog(`Delete ${s.length} torrent item(s)?`,
+    `<p>${INFO.trash_dir ? `They will be moved to <code>${esc(INFO.trash_dir)}</code>.` : "<b>This permanently deletes them.</b>"}
+     Total ${fmt(s.reduce((a, x) => a + x.size, 0))}, frees ~${fmt(frees)}.</p>
+     <p class="muted">If your torrent client is still seeding these it will show them as missing — remove them there too.</p>
+     <ul>${s.map((x) => `<li>${esc(x.name)} — ${fmt(x.size)}</li>`).join("")}</ul>`, "Delete");
+  if (!ok) return;
+  try { await deleteFromJob(tJob, s.map((x) => x.id), $("#t-status")); } catch (e) { setStatus($("#t-status"), e.message, true); }
+  renderTorrents();
+});
+
+// ================================================================= DUPES
+let dJob = null;
+$("#d-scan").addEventListener("click", async () => {
+  const job = await runScan($("#d-media").value, { cross_library: $("#d-cross").checked }, $("#d-status"), $("#d-scan"));
+  if (job) { dJob = job; renderDupes(); }
+});
+
+function renderDupes() {
+  const { items, groups, summary, warnings: ws } = dJob.result;
+  const byId = Object.fromEntries(items.map((i) => [i.id, i]));
+  $("#d-summary").innerHTML = warnings(ws) +
+    stat("duplicate groups", summary.groups) +
+    stat("reclaimable (keep best of each)", fmt(summary.reclaimable)) +
+    stat(summary.media === "tv" ? "Sonarr check" : "Radarr check", summary.arr_checked ? "✔ on" : "off");
+  if (!groups.length) { $("#d-results").innerHTML = `<p class="muted">No duplicates found. 🎉</p>`; $("#d-actions").hidden = true; return; }
+  $("#d-results").innerHTML = groups.map((g, gi) => `
+    <div class="group" data-g="${gi}">
+      <h4><span>${esc(g.label)} ${g.multipart ? `<span class="badge bad" title="Filenames look like CD1/CD2 parts — probably NOT duplicates">multi-part?</span>` : ""}</span>
+        <span class="muted">reclaim ${fmt(g.reclaimable)}</span></h4>
+      <table><tbody>${g.file_ids.map((id) => { const f = byId[id]; return `
+        <tr class="${f.deleted ? "deleted" : ""}">
+          <td style="width:28px"><input type="checkbox" class="d-sel" value="${f.id}" data-g="${gi}" ${f.deleted ? "disabled" : ""}></td>
+          <td class="name">${esc(f.name)}
+            ${f.best ? `<span class="badge best">best</span>` : ""}
+            ${f.tracked === true ? `<span class="badge tracked">tracked</span>` : f.tracked === false ? `<span class="badge orphan">untracked</span>` : ""}
+            ${f.nlink > 1 ? `<span class="badge link" title="Hardlinked (e.g. to a torrent) — deleting won't free space until the other link is gone">hardlinked</span>` : ""}
+            <div class="muted" style="font-size:12px">${esc(f.library)}/${esc(f.rel_dir)}</div></td>
+          <td class="num">${esc(f.resolution)}</td>
+          <td class="num">${fmt(f.size)}</td>
+          <td class="num muted">${new Date(f.mtime * 1000).toLocaleDateString()}</td></tr>`; }).join("")}
+      </tbody></table></div>`).join("");
+  $$(".d-sel").forEach((c) => c.addEventListener("change", dSel));
+  $("#d-actions").hidden = false;
+  dSel();
+}
+function dSelected() {
+  const ids = new Set($$(".d-sel:checked").map((c) => c.value));
+  return dJob ? dJob.result.items.filter((it) => ids.has(it.id)) : [];
+}
+function dSel() {
+  const s = dSelected();
+  $("#d-selinfo").textContent = `${s.length} selected · ${fmt(s.reduce((a, x) => a + x.size, 0))}`;
+  $("#d-delete").disabled = !s.length;
+}
+function autoSelect(pred) {
+  if (!dJob) return;
+  const byId = Object.fromEntries(dJob.result.items.map((i) => [i.id, i]));
+  dJob.result.groups.forEach((g) => {
+    if (g.multipart) return;
+    g.file_ids.forEach((id) => {
+      const box = $(`.d-sel[value="${id}"]`);
+      if (box && !box.disabled) box.checked = pred(byId[id], g);
+    });
+  });
+  dSel();
+}
+$("#d-auto").addEventListener("click", () => autoSelect((f) => !f.best));
+$("#d-auto-untracked").addEventListener("click", () => autoSelect((f, g) => {
+  // only when the group has a tracked file to keep
+  const byId = Object.fromEntries(dJob.result.items.map((i) => [i.id, i]));
+  return f.tracked === false && g.file_ids.some((id) => byId[id].tracked === true);
+}));
+$("#d-clear").addEventListener("click", () => { $$(".d-sel").forEach((c) => (c.checked = false)); dSel(); });
+$("#d-selall").addEventListener("click", () => autoSelect((f) => !f.best));
+$("#d-selnone").addEventListener("click", () => { $$(".d-sel").forEach((c) => (c.checked = false)); dSel(); });
+
+$("#d-delete").addEventListener("click", async () => {
+  const s = dSelected();
+  const selIds = new Set(s.map((x) => x.id));
+  const byId = Object.fromEntries(dJob.result.items.map((i) => [i.id, i]));
+  const wiped = dJob.result.groups.filter((g) => g.file_ids.every((id) => selIds.has(id) || byId[id].deleted));
+  const ok = await confirmDialog(`Delete ${s.length} duplicate file(s)?`,
+    `${wiped.length ? `<div class="warn">⚠ Every copy would be removed for: ${wiped.map((g) => esc(g.label)).join(", ")}</div>` : ""}
+     <p>${INFO.trash_dir ? `Files will be moved to <code>${esc(INFO.trash_dir)}</code>.` : "<b>This permanently deletes them.</b>"}
+       Total ${fmt(s.reduce((a, x) => a + x.size, 0))}.</p>
+     <ul>${s.map((x) => `<li>${esc(x.name)} — ${fmt(x.size)}</li>`).join("")}</ul>`, "Delete");
+  if (!ok) return;
+  try { await deleteFromJob(dJob, s.map((x) => x.id), $("#d-status")); } catch (e) { setStatus($("#d-status"), e.message, true); }
+  renderDupes();
+});
+
+// ================================================================= LARGE TV
+let lJob = null;
+$("#l-scan").addEventListener("click", async () => {
+  const job = await runScan("large_tv", { min_gb: Number($("#l-min").value) }, $("#l-status"), $("#l-scan"));
+  if (job) { lJob = job; renderLarge(); }
+});
+
+function renderLarge() {
+  const { items, summary, warnings: ws } = lJob.result;
+  $("#l-summary").innerHTML = warnings(ws) +
+    stat(`shows over ${summary.min_gb} GB`, summary.count) +
+    stat("combined size", fmt(summary.total)) +
+    stat("Sonarr", summary.sonarr_checked ? "✔ connected" : summary.sonarr_configured ? "✖ error" : "not configured");
+  if (!items.length) { $("#l-results").innerHTML = `<p class="muted">No folders over ${summary.min_gb} GB.</p>`; return; }
+  $("#l-results").innerHTML = `<table class="sticky-head"><thead><tr><th>Show</th><th class="num">Size</th><th class="num">Files</th>
+      <th>Sonarr</th><th>Actions</th></tr></thead><tbody>
+    ${items.map((it) => {
+      const s = it.sonarr;
+      const sonarrCell = it.removed ? `<span class="badge">removed</span>`
+        : s ? `<a href="${esc(s.link)}" target="_blank" rel="noopener">${esc(s.title)}${s.year ? ` (${s.year})` : ""}</a>
+             <span class="badge">${esc(s.instance)}</span> <span class="badge">${esc(s.status)}</span>
+             ${s.monitored ? `<span class="badge tracked">monitored</span>` : `<span class="badge">unmonitored</span>`}`
+        : `<span class="badge orphan">not in Sonarr</span>`;
+      const actions = s && !it.removed
+        ? `<button class="danger l-del" data-id="${it.id}">Delete in Sonarr…</button>` : "";
+      const seasons = it.seasons.map((se) => {
+        const ss = s && se.number != null ? s.seasons[String(se.number)] : null;
+        const canDel = s && se.number != null && ss && !it.removed && !se.removed;
+        return `<tr class="sub" data-parent="${it.id}" hidden>
+          <td style="padding-left:28px">↳ ${esc(se.name)} ${ss ? (ss.monitored ? `<span class="badge tracked">monitored</span>` : `<span class="badge">unmonitored</span>`) : ""}
+            ${se.removed ? `<span class="badge">files deleted</span>` : ""}</td>
+          <td class="num">${fmt(se.size)}</td><td class="num">${se.files}</td><td></td>
+          <td>${canDel ? `<button class="l-sdel" data-id="${it.id}" data-season="${se.number}">Delete season files…</button>` : ""}</td></tr>`;
+      }).join("");
+      return `<tr class="clickable l-row ${it.removed ? "deleted" : ""}" data-id="${it.id}">
+        <td class="name">▸ ${esc(it.name)}<div class="muted" style="font-size:12px">${esc(it.library)}</div></td>
+        <td class="num">${fmt(it.size)}</td><td class="num">${it.files}</td>
+        <td>${sonarrCell}</td><td>${actions}</td></tr>${seasons}`;
+    }).join("")}</tbody></table>`;
+
+  $$(".l-row").forEach((row) => row.addEventListener("click", (e) => {
+    if (e.target.closest("button,a")) return;
+    const open = $$(`tr[data-parent="${row.dataset.id}"]`);
+    const show = open.length && open[0].hidden;
+    open.forEach((r) => (r.hidden = !show));
+    row.cells[0].innerHTML = row.cells[0].innerHTML.replace(/^[▸▾]/, show ? "▾" : "▸");
+  }));
+  $$(".l-del").forEach((b) => b.addEventListener("click", () => sonarrDeleteSeries(items[b.dataset.id])));
+  $$(".l-sdel").forEach((b) => b.addEventListener("click", () => sonarrDeleteSeason(items[b.dataset.id], Number(b.dataset.season))));
+}
+
+async function sonarrDeleteSeries(it) {
+  const s = it.sonarr;
+  const body = await confirmDialog(`Delete "${s.title}" from Sonarr (${s.instance})?`,
+    `<p>Folder: <code>${esc(it.path)}</code> — ${fmt(it.size)} on disk.</p>
+     <label><input type="checkbox" id="o-files" checked> Delete files from disk (${fmt(it.size)})</label>
+     <label><input type="checkbox" id="o-excl"> Add import list exclusion (stop lists re-adding it)</label>`, "Delete series");
+  if (!body) return;
+  try {
+    await api("/api/sonarr/delete-series", { method: "POST", body: {
+      instance: s.instance, series_id: s.id, delete_files: $("#o-files", body).checked, add_exclusion: $("#o-excl", body).checked } });
+    it.removed = true;
+    setStatus($("#l-status"), `Deleted "${s.title}" in Sonarr.`);
+  } catch (e) { setStatus($("#l-status"), e.message, true); }
+  renderLarge();
+}
+
+async function sonarrDeleteSeason(it, season) {
+  const s = it.sonarr, se = it.seasons.find((x) => x.number === season);
+  const body = await confirmDialog(`Delete season ${season} of "${s.title}"?`,
+    `<p>Sonarr will delete the episode files for this season (${fmt(se.size)}). The series stays in Sonarr.</p>
+     <label><input type="checkbox" id="o-unmon" checked> Unmonitor the season so Sonarr doesn't re-download it</label>`, "Delete season files");
+  if (!body) return;
+  try {
+    const r = await api("/api/sonarr/delete-season", { method: "POST", body: {
+      instance: s.instance, series_id: s.id, season_number: season, unmonitor: $("#o-unmon", body).checked } });
+    se.removed = true;
+    if (s.seasons[String(season)] && $("#o-unmon", body).checked) s.seasons[String(season)].monitored = false;
+    setStatus($("#l-status"), `Sonarr deleted ${r.deleted_files} file(s) from season ${season} of "${s.title}".`);
+  } catch (e) { setStatus($("#l-status"), e.message, true); }
+  renderLarge();
+}
+
+// ================================================================= NCDU
+function ncduUrl(path) {
+  return path ? `/ncdu/?arg=${encodeURIComponent(path)}` : "/ncdu/";
+}
+$("#n-open").addEventListener("click", () => {
+  const url = ncduUrl($("#n-path").value.trim());
+  $("#n-frame").src = url;
+  $("#n-popout").href = url;
+});
+
+// ================================================================= SETTINGS (shared)
+async function loadSettings() {
+  SETTINGS = await api("/api/settings");
+  $("#t-age").value = SETTINGS.torrent_max_age_days;
+  $("#l-min").value = SETTINGS.large_folder_min_gb;
+  renderTorrentFolders();
+  if (window.settingsLoaded) window.settingsLoaded(SETTINGS);
+}
+$("#n-browse").addEventListener("click", async () => {
+  const p = await window.pickFolder($("#n-path").value);
+  if (p) $("#n-path").value = p;
+});
+
+// ================================================================= LOGIN
+$("#logout").addEventListener("click", async () => {
+  await fetch("/api/auth/logout", { method: "POST" });
+  location.href = "/login";
+});
+$("#pw-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const st = $("#pw-status");
+  if ($("#pw-new").value !== $("#pw-confirm").value) return setStatus(st, "New passwords don't match", true);
+  try {
+    await api("/api/auth/change", { method: "POST", body: {
+      current_password: $("#pw-current").value, new_username: $("#pw-user").value.trim(), new_password: $("#pw-new").value } });
+    ["#pw-current", "#pw-new", "#pw-confirm"].forEach((s) => ($(s).value = ""));
+    setStatus(st, "Login updated ✔ — other devices have been signed out");
+    loadInfo();
+  } catch (err) { setStatus(st, err.message, true); }
+});
+
+async function loadInfo() {
+  INFO = await api("/api/info");
+  const me = await api("/api/auth/state");
+  $("#whoami").textContent = me.user || "";
+  if (!$("#pw-user").value) $("#pw-user").value = me.user || "";
+  $("#n-path").value = INFO.ncdu_default_path;
+  $("#n-popout").href = ncduUrl($("#n-path").value);
+  const b = $("#trash-banner");
+  b.hidden = false;
+  b.innerHTML = INFO.trash_dir ? `🗑 Deletes move files to <code>${esc(INFO.trash_dir)}</code>`
+    : `⚠ Deletes are permanent — <a href="#/settings/cleanup">turn on the trash folder</a> to move files instead`;
+}
+
+// Restore the last finished scan of each kind (e.g. after a page reload)
+async function restore() {
+  for (const [kind, set] of [["torrents", (j) => { tJob = j; renderTorrents(); }],
+                             ["large_tv", (j) => { lJob = j; renderLarge(); }]]) {
+    const j = await api(`/api/jobs/latest/${kind}`).catch(() => null);
+    if (j && j.status === "done") set(j);
+  }
+  for (const kind of ["dupes_tv", "dupes_movies"]) {
+    const j = await api(`/api/jobs/latest/${kind}`).catch(() => null);
+    if (j && j.status === "done" && (!dJob || j.started > dJob.started)) dJob = j;
+  }
+  if (dJob) { $("#d-media").value = dJob.kind; $("#d-cross").checked = !!dJob.params.cross_library; renderDupes(); }
+}
+
+route();
+loadSettings().then(loadInfo).then(restore).catch((e) => alert(`Failed to load: ${e.message}`));

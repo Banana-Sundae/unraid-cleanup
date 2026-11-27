@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unraid Cleanup — Sign in</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="auth-body">
+  <form class="auth-card" id="form" autocomplete="on">
+    <h1>Unraid Cleanup</h1>
+    <p class="muted" id="intro"></p>
+    <label>Username
+      <input type="text" id="username" name="username" autocomplete="username" required autofocus></label>
+    <label>Password
+      <input type="password" id="password" name="password" required></label>
+    <label id="confirm-row" hidden>Confirm password
+      <input type="password" id="confirm" autocomplete="new-password"></label>
+    <div class="status err" id="error"></div>
+    <button class="primary" type="submit" id="submit"></button>
+    <p class="muted small" id="footnote"></p>
+  </form>
+  <script src="/static/auth.js"></script>
+</body>
+</html>

@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unraid Cleanup</title>
+  <link rel="icon" href="/static/icon.png">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="app">
+
+<aside id="sidebar">
+  <div class="brand"><img src="/static/icon.png" alt=""> Unraid Cleanup</div>
+  <nav>
+    <a href="#/torrents" data-page="torrents"><span class="ico">⬇</span> Old torrents</a>
+    <a href="#/dupes" data-page="dupes"><span class="ico">⧉</span> Duplicates</a>
+    <a href="#/large" data-page="large"><span class="ico">▤</span> Large TV folders</a>
+    <a href="#/ncdu" data-page="ncdu"><span class="ico">◔</span> Disk usage</a>
+    <a href="#/settings/libraries" data-page="settings" class="group"><span class="ico">⚙</span> Settings</a>
+    <div class="subnav">
+      <a href="#/settings/libraries" data-page="settings/libraries">Media libraries</a>
+      <a href="#/settings/torrents" data-page="settings/torrents">Torrents</a>
+      <a href="#/settings/cleanup" data-page="settings/cleanup">Cleanup rules</a>
+      <a href="#/settings/connections" data-page="settings/connections">Connections</a>
+      <a href="#/settings/security" data-page="settings/security">Security</a>
+      <a href="#/settings/advanced" data-page="settings/advanced">Advanced</a>
+    </div>
+  </nav>
+  <div class="sidebar-foot">
+    <span id="whoami"></span>
+    <button class="link" id="logout">Log out</button>
+  </div>
+</aside>
+
+<div id="content">
+  <header class="pagebar">
+    <h2 id="page-title"></h2>
+    <div class="pagebar-actions" id="settings-actions" hidden>
+      <span class="status" id="settings-status"></span>
+      <button id="settings-discard" disabled>Discard</button>
+      <button class="primary" id="settings-save" disabled>Save changes</button>
+    </div>
+  </header>
+  <div id="trash-banner" hidden></div>
+
+  <main>
+  <!-- ============ TORRENTS ============ -->
+  <section id="page-torrents" class="page">
+    <div class="folder-picks">
+      <span class="muted">Scan:</span>
+      <span id="t-folders"></span>
+      <a href="#/settings/torrents" class="small">Edit folders</a>
+    </div>
+    <div class="toolbar">
+      <label>Older than <input type="number" id="t-age" min="0" step="1" style="width:5em"> days</label>
+      <button class="primary" id="t-scan">Scan</button>
+      <span class="status" id="t-status"></span>
+    </div>
+    <p class="hint">Each file or folder directly inside the chosen folders is one item. Age is measured from its
+      <b>most recently modified file</b>, so anything still downloading is never listed. <b>Frees</b> is the
+      space actually released: files hardlinked into your library free nothing, and files shared with a
+      cross-seed only count once both are selected.</p>
+    <div id="t-summary" class="summary"></div>
+    <div id="t-results"></div>
+    <div id="t-kept"></div>
+    <div class="actionbar" id="t-actions" hidden>
+      <button id="t-selall">Select all</button>
+      <button id="t-selnone">Select none</button>
+      <span class="grow"></span>
+      <span id="t-selinfo"></span>
+      <button class="danger" id="t-delete">Delete selected</button>
+    </div>
+  </section>
+
+  <!-- ============ DUPES ============ -->
+  <section id="page-dupes" class="page">
+    <div class="toolbar">
+      <select id="d-media">
+        <option value="dupes_tv">TV episodes</option>
+        <option value="dupes_movies">Movies</option>
+      </select>
+      <label title="Also treat the same title in the HD and 4K libraries as duplicates">
+        <input type="checkbox" id="d-cross"> Across libraries (HD vs 4K)</label>
+      <button class="primary" id="d-scan">Scan</button>
+      <span class="status" id="d-status"></span>
+    </div>
+    <p class="hint">TV: files in the same show sharing an episode code (S01E02). Movies: more than one
+      video file in the same movie folder. <span class="badge best">best</span> = highest resolution,
+      then largest. <span class="badge tracked">tracked</span> = the file Sonarr/Radarr knows about;
+      <span class="badge orphan">untracked</span> copies are usually safe to remove.</p>
+    <div class="toolbar small">
+      <button id="d-auto">Auto-select: everything except best</button>
+      <button id="d-auto-untracked">Auto-select: untracked only</button>
+      <button id="d-clear">Clear selection</button>
+    </div>
+    <div id="d-summary" class="summary"></div>
+    <div id="d-results"></div>
+    <div class="actionbar" id="d-actions" hidden>
+      <button id="d-selall" title="Selects everything except the best copy in each group">Select all but best</button>
+      <button id="d-selnone">Select none</button>
+      <span class="grow"></span>
+      <span id="d-selinfo"></span>
+      <button class="danger" id="d-delete">Delete selected</button>
+    </div>
+  </section>
+
+  <!-- ============ LARGE TV ============ -->
+  <section id="page-large" class="page">
+    <div class="toolbar">
+      <label>Folders bigger than <input type="number" id="l-min" min="0" step="1" style="width:5em"> GB</label>
+      <button class="primary" id="l-scan">Scan</button>
+      <span class="status" id="l-status"></span>
+    </div>
+    <p class="hint">Nothing here is deleted from disk directly. Removal goes through the Sonarr API so
+      Sonarr stays in sync (and won't re-download it). Click a row to see seasons.</p>
+    <div id="l-summary" class="summary"></div>
+    <div id="l-results"></div>
+  </section>
+
+  <!-- ============ NCDU ============ -->
+  <section id="page-ncdu" class="page">
+    <div class="toolbar">
+      <label>Start in <input type="text" id="n-path" style="width:28em"></label>
+      <button id="n-browse">Browse…</button>
+      <button class="primary" id="n-open">Open ncdu</button>
+      <a id="n-popout" target="_blank" rel="noopener">pop out ↗</a>
+    </div>
+    <p class="hint">Real ncdu in your browser. Arrow keys to navigate, <kbd>d</kbd> delete,
+      <kbd>s</kbd>/<kbd>n</kbd> sort by size/name, <kbd>i</kbd> info, <kbd>?</kbd> help, <kbd>q</kbd> quit.
+      Deletes here are immediate and bypass the trash folder.</p>
+    <iframe id="n-frame" title="ncdu"></iframe>
+  </section>
+
+  <!-- ============ SETTINGS: LIBRARIES ============ -->
+  <section id="page-settings/libraries" class="page settings-page">
+    <div class="card">
+      <h3>TV libraries</h3>
+      <p class="hint">Folders that contain one subfolder per show. Used for TV duplicates and large-folder scans.</p>
+      <div class="pathlist" data-list="tv_dirs"></div>
+      <button class="add-path" data-list="tv_dirs">+ Add TV folder</button>
+    </div>
+    <div class="card">
+      <h3>Movie libraries</h3>
+      <p class="hint">Folders that contain one subfolder per movie. Used for movie duplicate scans.</p>
+      <div class="pathlist" data-list="movie_dirs"></div>
+      <button class="add-path" data-list="movie_dirs">+ Add movie folder</button>
+    </div>
+    <div class="card">
+      <h3>Video file types</h3>
+      <p class="hint">Only these extensions count as video files. Type one and press Enter.</p>
+      <div class="chips" data-chips="video_extensions" data-placeholder=".mkv"></div>
+    </div>
+  </section>
+
+  <!-- ============ SETTINGS: TORRENTS ============ -->
+  <section id="page-settings/torrents" class="page settings-page">
+    <div class="card">
+      <h3>Torrent folders</h3>
+      <p class="hint">Folders your torrent client downloads or seeds into, e.g. a downloads folder and a
+        cross-seed folder. Each file or folder directly inside one of these is treated as one torrent item.
+        Don't add a folder that only holds .torrent files, or a parent of your libraries.</p>
+      <div class="pathlist" data-list="torrent_dirs"></div>
+      <button class="add-path" data-list="torrent_dirs">+ Add torrent folder</button>
+    </div>
+    <div class="card">
+      <h3>Old torrent rules</h3>
+      <div class="field">
+        <label for="f-age">Remove after</label>
+        <div class="with-unit"><input type="number" id="f-age" min="0" step="1" data-bind="torrent_max_age_days" data-type="number"><span>days</span></div>
+        <small>Default age for the Old torrents scan. Measured from the newest file inside each item.</small>
+      </div>
+      <div class="field">
+        <label>Never offer</label>
+        <div class="chips" data-chips="torrent_exclude_names" data-placeholder="folder or file name"></div>
+        <small>Top-level names in the torrent folder that are always skipped.</small>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ SETTINGS: CLEANUP ============ -->
+  <section id="page-settings/cleanup" class="page settings-page">
+    <div class="card">
+      <h3>When deleting</h3>
+      <div class="field">
+        <label class="switch"><input type="checkbox" id="f-use-trash"><span></span> Move files to a trash folder instead of deleting them</label>
+      </div>
+      <div class="field" id="trash-field">
+        <label for="f-trash_dir">Trash folder</label>
+        <div class="with-button">
+          <input type="text" id="f-trash_dir" placeholder="/data/.cleanup-trash">
+          <button class="browse" data-target="f-trash_dir">Browse…</button>
+        </div>
+        <small>Keep it on the same share as your media so moves are instant. Files go into a dated
+          subfolder; empty it yourself when you're happy. It can't be inside a library or the torrent folder.</small>
+      </div>
+      <p class="hint">Deletes made inside ncdu are always permanent.</p>
+    </div>
+    <div class="card">
+      <h3>Large TV folders</h3>
+      <div class="field">
+        <label for="f-min-gb">Show folders bigger than</label>
+        <div class="with-unit"><input type="number" id="f-min-gb" min="0" step="1" data-bind="large_folder_min_gb" data-type="number"><span>GB</span></div>
+      </div>
+      <div class="field">
+        <label for="f-limit">Show at most</label>
+        <div class="with-unit"><input type="number" id="f-limit" min="1" step="1" data-bind="large_folder_limit" data-type="number"><span>shows</span></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Disk usage</h3>
+      <div class="field">
+        <label for="f-ncdu">Open ncdu in</label>
+        <div class="with-button">
+          <input type="text" id="f-ncdu" data-bind="ncdu_default_path">
+          <button class="browse" data-target="f-ncdu">Browse…</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ SETTINGS: CONNECTIONS ============ -->
+  <section id="page-settings/connections" class="page settings-page">
+    <div class="card">
+      <h3>Sonarr</h3>
+      <p class="hint">Used to delete large shows and seasons, and to spot which duplicate episode Sonarr tracks.
+        Add a second instance for a separate 4K Sonarr.</p>
+      <div class="instance-grid" data-kind="sonarr"></div>
+    </div>
+    <div class="card">
+      <h3>Radarr</h3>
+      <p class="hint">Used to spot which duplicate movie file Radarr tracks.</p>
+      <div class="instance-grid" data-kind="radarr"></div>
+    </div>
+    <p class="hint">Connections save immediately when you click Save in the dialog.</p>
+  </section>
+
+  <!-- ============ SETTINGS: SECURITY ============ -->
+  <section id="page-settings/security" class="page settings-page">
+    <div class="card">
+      <h3>Login</h3>
+      <p class="hint">Changing the login signs out every other browser. Forgot it? Delete
+        <code>auth.json</code> in the appdata folder and reload to create a new one.</p>
+      <form class="pw-form" id="pw-form">
+        <div class="field"><label for="pw-current">Current password</label>
+          <input type="password" id="pw-current" autocomplete="current-password" required></div>
+        <div class="field"><label for="pw-user">Username</label>
+          <input type="text" id="pw-user" autocomplete="username" required></div>
+        <div class="field"><label for="pw-new">New password</label>
+          <input type="password" id="pw-new" autocomplete="new-password" minlength="8" required>
+          <small>At least 8 characters.</small></div>
+        <div class="field"><label for="pw-confirm">Confirm new password</label>
+          <input type="password" id="pw-confirm" autocomplete="new-password" required></div>
+        <div><button type="submit" class="primary">Change login</button> <span class="status" id="pw-status"></span></div>
+      </form>
+    </div>
+  </section>
+
+  <!-- ============ SETTINGS: ADVANCED ============ -->
+  <section id="page-settings/advanced" class="page settings-page">
+    <div class="card">
+      <h3>Raw settings</h3>
+      <p class="hint">Everything on the other pages, as JSON. API keys are hidden; leave the
+        <code>••••••••</code> values as they are to keep the stored keys. Every deletion is logged to
+        <code>/config/deletions.log</code>.</p>
+      <textarea id="adv-json" spellcheck="false"></textarea>
+      <div class="toolbar"><button class="primary" id="adv-save">Save JSON</button>
+        <button id="adv-reset">Reload</button> <span class="status" id="adv-status"></span></div>
+    </div>
+  </section>
+  </main>
+</div>
+
+<!-- ============ DIALOGS ============ -->
+<dialog id="dlg">
+  <form method="dialog">
+    <h3 id="dlg-title"></h3>
+    <div id="dlg-body"></div>
+    <menu>
+      <button value="cancel">Cancel</button>
+      <button value="ok" class="danger" id="dlg-ok">Confirm</button>
+    </menu>
+  </form>
+</dialog>
+
+<dialog id="picker">
+  <div class="picker-head">
+    <h3>Choose a folder</h3>
+    <input type="text" id="picker-path" spellcheck="false">
+  </div>
+  <ul id="picker-list"></ul>
+  <div class="status err" id="picker-error"></div>
+  <menu>
+    <button id="picker-cancel">Cancel</button>
+    <button class="primary" id="picker-ok">Select this folder</button>
+  </menu>
+</dialog>
+
+<dialog id="inst">
+  <h3 id="inst-title"></h3>
+  <div class="field"><label for="inst-name">Name</label>
+    <input type="text" id="inst-name" placeholder="Sonarr"></div>
+  <div class="field"><label class="switch"><input type="checkbox" id="inst-4k"><span></span> 4K instance</label>
+    <small>Helps suggest the right library folder (the one with 4K/UHD in its name).</small></div>
+  <div class="field"><label for="inst-url">URL</label>
+    <input type="text" id="inst-url" placeholder="http://unraid-ip:8989">
+    <small>As this container can reach it, e.g. your Unraid IP and the app's port.</small></div>
+  <div class="field"><label for="inst-key">API key</label>
+    <div class="with-button"><input type="password" id="inst-key" autocomplete="off" spellcheck="false">
+      <button id="inst-key-show" type="button">Show</button></div>
+    <small id="inst-key-hint">Settings → General → Security → API Key.</small></div>
+  <details>
+    <summary>Advanced</summary>
+    <div class="field"><label for="inst-public">Link URL (optional)</label>
+      <input type="text" id="inst-public" placeholder="https://sonarr.example.lan">
+      <small>Used for "open in Sonarr" links if the URL above only works inside Docker.</small></div>
+  </details>
+  <div class="field">
+    <label>Path mappings</label>
+    <small>How each root folder looks inside this container (<b>local</b>) vs. inside Sonarr/Radarr (<b>remote</b>).
+      Click <b>Test</b> to load the root folders and suggest the local side.</small>
+    <table class="maps"><thead><tr><th>Remote (in the app)</th><th>Local (here)</th><th></th></tr></thead>
+      <tbody id="inst-maps"></tbody></table>
+    <button id="inst-add-map" type="button" class="small-btn">+ Add mapping</button>
+  </div>
+  <div id="inst-test-out"></div>
+  <menu>
+    <button id="inst-delete" class="danger-outline" type="button">Delete</button>
+    <span class="spacer"></span>
+    <button id="inst-test" type="button">Test</button>
+    <button id="inst-cancel" type="button">Cancel</button>
+    <button id="inst-save" class="primary" type="button">Save</button>
+  </menu>
+</dialog>
+
+<script src="/static/app.js"></script>
+<script src="/static/settings.js"></script>
+</body>
+</html>

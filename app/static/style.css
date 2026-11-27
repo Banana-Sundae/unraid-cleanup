@@ -267,3 +267,7 @@ tr.ver td { background: #1b1e25; }
 #inst #inst-prof-field { grid-template-columns: 1fr; }
 #inst #inst-prof-field > small { grid-column: 1; }
 #inst-prof-body .with-unit select { min-width: 220px; }
+
+/* filled instance badge = item is in that Sonarr/Radarr instance */
+.badge.arr { background: rgba(88, 166, 255, .16); border-color: var(--info); color: #9ccbff; font-weight: 600; }
+.badge.arr.k4 { background: rgba(163, 113, 247, .2); border-color: #a371f7; color: #d2b6ff; }

@@ -235,6 +235,9 @@ $("#t-delete").addEventListener("click", async () => {
 // ================================================================= DUPES
 let dJob = null;
 const ARR_NAME = { sonarr: "Sonarr", radarr: "Radarr" };
+// Filled badge = the item is in that Sonarr/Radarr instance (blue HD, purple 4K)
+const instBadge = (name, is4k, kind) =>
+  `<span class="badge arr${is4k ? " k4" : ""}" title="In ${esc(name)}${kind ? ` (${ARR_NAME[kind]})` : ""}">● ${esc(name)}</span>`;
 const D_OPTS_KEY = "uc.dupeDeleteOpts";
 $("#d-scan").addEventListener("click", async () => {
   const job = await runScan($("#d-media").value, { cross_library: $("#d-cross").checked }, $("#d-status"), $("#d-scan"));
@@ -252,7 +255,7 @@ function renderDupes() {
   $("#d-results").innerHTML = groups.map((g, gi) => `
     <div class="group" data-g="${gi}">
       <h4><span>${esc(g.label)} ${g.multipart ? `<span class="badge bad" title="Filenames look like CD1/CD2 parts — probably NOT duplicates">multi-part?</span>` : ""}
-          ${(g.arr_targets || []).map((t) => `<span class="badge${t.is_4k ? " k4" : ""}" title="Managed by ${ARR_NAME[t.kind]}">${esc(t.instance)}</span>`).join("")}
+          ${(g.arr_targets || []).map((t) => instBadge(t.instance, t.is_4k, t.kind)).join("")}
           ${g.unmonitored ? `<span class="badge">unmonitored</span>` : ""}</span>
         <span class="group-actions"><span class="muted">reclaim ${fmt(g.reclaimable)}</span>
           ${(g.arr_targets || []).length && !g.unmonitored ? `<button class="small-btn d-unmon" data-g="${g.id}"
@@ -389,7 +392,7 @@ function managedCell(v) {
   if (v.removed) return `<span class="badge">removed</span>`;
   if (!a) return `<span class="badge orphan">not in ${v.media === "tv" ? "Sonarr" : "Radarr"}</span>`;
   return `<a href="${esc(a.link)}" target="_blank" rel="noopener">${esc(a.title)}${a.year ? ` (${a.year})` : ""}</a>
-    <span class="badge${a.is_4k ? " k4" : ""}">${esc(a.instance)}</span>
+    ${instBadge(a.instance, a.is_4k, a.kind)}
     ${a.monitored ? `<span class="badge tracked">monitored</span>` : `<span class="badge">unmonitored</span>`}`;
 }
 
@@ -467,8 +470,9 @@ function renderLarge() {
         ${g.has_4k ? `<span class="badge k4">4K</span>` : ""}${g.has_hd ? `<span class="badge">HD</span>` : ""}
         <div class="muted small">${vs.length} versions</div></td>
       <td class="num">${fmt(g.size)}</td><td class="num">${g.files}</td>
-      <td>${vs.filter((v) => v.arr).map((v) => `<span class="badge${v.arr.is_4k ? " k4" : ""}">${esc(v.arr.instance)}</span>`).join("") || `<span class="badge orphan">not managed</span>`}</td>
-      <td class="muted small">expand to manage each version</td></tr>${vrows}`;
+      <td>${vs.filter((v) => v.arr).map((v) => instBadge(v.arr.instance, v.arr.is_4k, v.arr.kind)).join("") || `<span class="badge orphan">not managed</span>`}</td>
+      <td class="nowrap">${vs.some((v) => v.arr && !v.removed)
+        ? `<button class="danger small-btn l-delall" data-g="${g.id}">Delete all versions…</button>` : ""}</td></tr>${vrows}`;
   }).join("");
 
   $("#l-results").innerHTML = `<table class="sticky-head"><thead><tr><th>Show / movie</th><th class="num">Size</th>
@@ -483,6 +487,7 @@ function renderLarge() {
     renderLarge();
   }));
   $$(".l-del").forEach((b) => b.addEventListener("click", () => arrDelete(byV[b.dataset.v])));
+  $$(".l-delall").forEach((b) => b.addEventListener("click", () => arrDeleteAll(items.find((g) => g.id === b.dataset.g))));
   $$(".l-sdel").forEach((b) => b.addEventListener("click", () => sonarrDeleteSeason(byV[b.dataset.v], Number(b.dataset.season))));
   $$(".l-ncdu").forEach((b) => b.addEventListener("click", () => window.exploreFolder(b.dataset.path)));
 }
@@ -557,6 +562,41 @@ async function arrDelete(it) {
     } catch (e) { failed.push(`${m.instance} profile: ${e.message}`); }
   }
   setStatus($("#l-status"), (done.length ? `"${a.title}": ${done.join(", ")}.` : "") +
+    (failed.length ? ` Failed — ${failed.join("; ")}` : ""), failed.length > 0);
+  renderLarge();
+}
+
+async function arrDeleteAll(g) {
+  const vs = versionsOf(g);
+  const managed = vs.filter((v) => v.arr && !v.removed);
+  const app = g.media === "tv" ? "Sonarr" : "Radarr";
+  const exclusion = g.media === "tv" ? "Add import list exclusion (stop lists re-adding it)"
+    : "Add exclusion (stop lists and searches re-adding it)";
+  const rows = vs.map((v, i) => v.arr && !v.removed
+    ? `<label><input type="checkbox" class="o-ver" data-i="${i}" checked> ${v.is_4k ? `<span class="badge k4">4K</span>` : `<span class="badge">HD</span>`}
+        <b>${esc(v.arr.instance)}</b> — ${esc(v.name)}, ${fmt(v.size)}</label>`
+    : `<div class="muted small">${v.is_4k ? "4K" : "HD"} — ${esc(v.name)}, ${fmt(v.size)}:
+        ${v.removed ? "already removed" : `not in ${app}, so it can't be deleted here (use Explore)`}</div>`).join("");
+  const body = await confirmDialog(`Delete "${g.title}" — all versions?`,
+    `<p>Each ticked version is deleted through the ${app} instance that manages it.</p>
+     <div class="also-box">${rows}</div>
+     <label><input type="checkbox" id="o-files" checked> Delete files from disk</label>
+     <label><input type="checkbox" id="o-excl"> ${exclusion}</label>`, `Delete ${managed.length > 1 ? "all ticked" : "it"}`);
+  if (!body) return;
+  const opts = { delete_files: $("#o-files", body).checked, add_exclusion: $("#o-excl", body).checked };
+  const chosen = $$(".o-ver:checked", body).map((c) => vs[Number(c.dataset.i)]);
+  if (!chosen.length) return setStatus($("#l-status"), "Nothing was ticked, so nothing was deleted.");
+  const done = [], failed = [];
+  for (const v of chosen) {
+    const a = v.arr;
+    try {
+      if (a.kind === "sonarr") await api("/api/sonarr/delete-series", { method: "POST", body: { ...opts, instance: a.instance, series_id: a.id } });
+      else await api("/api/radarr/delete-movie", { method: "POST", body: { ...opts, instance: a.instance, movie_id: a.id } });
+      v.removed = true;
+      done.push(a.instance);
+    } catch (e) { failed.push(`${a.instance}: ${e.message}`); }
+  }
+  setStatus($("#l-status"), (done.length ? `Deleted "${g.title}" in ${done.join(" and ")}.` : "") +
     (failed.length ? ` Failed — ${failed.join("; ")}` : ""), failed.length > 0);
   renderLarge();
 }

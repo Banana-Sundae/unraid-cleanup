@@ -728,7 +728,7 @@ function duRender() {
       : `${esc(e.name)}${e.hardlinked ? ` <span class="badge link" title="Hardlinked — counted once">hardlinked</span>` : ""}`;
     return `<tr class="${uSel.has(e.path) ? "selected" : ""}">
       <td>${e.deletable ? `<input type="checkbox" class="u-sel" data-path="${esc(e.path)}" ${uSel.has(e.path) ? "checked" : ""}>`
-        : `<span class="muted small" title="Outside your library, torrent and trash folders">—</span>`}</td>
+        : `<span class="muted small" title="${esc(e.protected_reason || "Protected folder")}">—</span>`}</td>
       <td class="num">${fmt(e.size)}</td>
       <td class="bar-cell"><div class="bar"><span style="width:${Math.max(0.5, (e.size / max) * 100).toFixed(1)}%"></span></div></td>
       <td class="num muted">${e.pct.toFixed(1)}%</td>

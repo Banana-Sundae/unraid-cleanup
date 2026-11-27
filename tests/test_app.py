@@ -645,12 +645,25 @@ def test_disk_usage_tree(client, env, monkeypatch):
                 on_disk += st.st_size
     assert top["size"] == on_disk and linked > 0
 
+    # top-level folders that contain configured roots are protected; unrelated folders are deletable
+    top_by_name = {e["name"]: e for e in top["entries"]}
+    assert top_by_name["media"]["deletable"] is False and "Contains" in top_by_name["media"]["protected_reason"]
+    assert top_by_name["torrents"]["deletable"] is False
+    assert top_by_name["other"]["deletable"] is True
+    assert client.post("/api/tree/delete", json={"job_id": j["id"], "path": top_by_name["media"]["path"]}).status_code == 403
+    assert client.post("/api/tree/delete", json={"job_id": j["id"], "path": root}).status_code == 403
+
+    # configured library/torrent root folders themselves are protected
+    media_sub = client.get(f"/api/tree/{j['id']}", params={"path": os.path.join(root, "media")}).json()
+    tv_entry = next(e for e in media_sub["entries"] if e["name"] == "tv")
+    assert tv_entry["deletable"] is False and "Configured" in tv_entry["protected_reason"]
+    assert client.post("/api/tree/delete", json={"job_id": j["id"], "path": tv_entry["path"]}).status_code == 403
+
     sub = client.get(f"/api/tree/{j['id']}", params={"path": os.path.join(root, "torrents/complete")}).json()
     item = next(e for e in sub["entries"] if e["name"] == "tree-del.mkv")
     assert item["type"] == "file" and item["deletable"] and sub["parent"] == os.path.join(root, "torrents")
     other = client.get(f"/api/tree/{j['id']}", params={"path": os.path.join(root, "other")}).json()
-    assert other["entries"][0]["deletable"] is False
-    assert client.post("/api/tree/delete", json={"job_id": j["id"], "path": other["entries"][0]["path"]}).status_code == 403
+    assert other["entries"][0]["deletable"] is True
     assert client.get(f"/api/tree/{j['id']}", params={"path": "/etc"}).status_code == 404
 
     r = client.post("/api/tree/delete", json={"job_id": j["id"], "path": item["path"]}).json()
@@ -658,6 +671,13 @@ def test_disk_usage_tree(client, env, monkeypatch):
     after = client.get(f"/api/tree/{j['id']}", params={"path": root}).json()
     assert after["size"] == top["size"] - 3 * GB
     assert not os.path.exists(D("torrents/complete/tree-del.mkv"))
+
+    # deleting an entire folder outside configured libraries (still inside DATA_ROOT) works too
+    r_dir = client.post("/api/tree/delete", json={"job_id": j["id"], "path": top_by_name["other"]["path"]}).json()
+    assert r_dir["ok"] and r_dir["freed"] == GB and "moved to" in r_dir["detail"]
+    assert not os.path.exists(D("other"))
+    after_dir = client.get(f"/api/tree/{j['id']}", params={"path": root}).json()
+    assert after_dir["size"] == top["size"] - 4 * GB
 
     # a second scan frees the first tree from memory
     j2 = scan(client, "tree", path=root)
@@ -764,16 +784,18 @@ def test_disk_usage_delete_many(client, env, monkeypatch):
     monkeypatch.setattr(main, "BROWSE_ROOT", root)
     mk(D("torrents/complete/bulk-a.mkv"), 2 * GB, 30)
     mk(D("torrents/complete/bulk-dir/x.mkv"), 3 * GB, 30)
-    mk(D("other/keep.bin"), GB)
+    mk(D("other/bulk-other-dir/y.mkv"), GB)
     j = scan(client, "tree", path=root)
     before = client.get(f"/api/tree/{j['id']}", params={"path": root}).json()["size"]
     paths = [os.path.join(root, "torrents/complete/bulk-a.mkv"), os.path.join(root, "torrents/complete/bulk-dir"),
-             os.path.join(root, "other/keep.bin"), os.path.join(root, "torrents/complete/missing.mkv")]
+             os.path.join(root, "other/bulk-other-dir"), os.path.join(root, "media/tv"),
+             os.path.join(root, "torrents/complete/missing.mkv")]
     r = client.post("/api/tree/delete-many", json={"job_id": j["id"], "paths": paths}).json()
     ok = {os.path.basename(x["path"]): x["ok"] for x in r["results"]}
-    assert ok == {"bulk-a.mkv": True, "bulk-dir": True, "keep.bin": False, "missing.mkv": False}
-    assert r["freed"] == 5 * GB
+    assert ok == {"bulk-a.mkv": True, "bulk-dir": True, "bulk-other-dir": True, "tv": False, "missing.mkv": False}
+    assert r["freed"] == 6 * GB
     assert not os.path.exists(D("torrents/complete/bulk-a.mkv")) and not os.path.exists(D("torrents/complete/bulk-dir"))
-    assert os.path.exists(D("other/keep.bin"))
+    assert not os.path.exists(D("other/bulk-other-dir"))
+    assert os.path.exists(D("media/tv"))
     after = client.get(f"/api/tree/{j['id']}", params={"path": root}).json()["size"]
-    assert after == before - 5 * GB
+    assert after == before - 6 * GB

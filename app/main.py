@@ -457,6 +457,22 @@ def _deletable_roots(cfg: dict) -> list[str]:
     return cfg["torrent_dirs"] + cfg["tv_dirs"] + cfg["movie_dirs"] + ([cfg["trash_dir"]] if cfg["trash_dir"] else [])
 
 
+def _tree_delete_block(path: str, cfg: dict) -> str | None:
+    """Return a reason why `path` can't be deleted from Disk usage, or None if allowed."""
+    if not fsops.is_within(path, [BROWSE_ROOT]):
+        return "Outside the data folder"
+    rp = fsops._resolved(path).rstrip("/")
+    for r in _deletable_roots(cfg):
+        rr = os.path.realpath(r).rstrip("/")
+        if not rr:
+            continue
+        if rp == rr:
+            return "Configured library, torrent or trash folder"
+        if rr.startswith(rp + "/"):
+            return "Contains a configured library, torrent or trash folder"
+    return None
+
+
 @app.get("/api/tree/{job_id}")
 def tree_listing(job_id: str, path: str = ""):
     job = _tree_job(job_id)
@@ -464,9 +480,12 @@ def tree_listing(job_id: str, path: str = ""):
         out = tree.listing(job.result, path)
     except KeyError:
         raise HTTPException(404, "That folder isn't part of this scan")
-    roots = _deletable_roots(config.load())
+    cfg = config.load()
     for e in out["entries"]:
-        e["deletable"] = fsops.is_within(e["path"], roots)
+        reason = _tree_delete_block(e["path"], cfg)
+        e["deletable"] = reason is None
+        if reason:
+            e["protected_reason"] = reason
     out["scanned_at"] = job.result["scanned_at"]
     return out
 
@@ -487,14 +506,14 @@ def _tree_delete_one(job, cfg: dict, path: str) -> dict:
         files = 1
     else:
         raise HTTPException(404, "That item isn't part of this scan")
-    roots = _deletable_roots(cfg)
-    if not fsops.is_within(path, roots):
-        raise HTTPException(403, "Only items inside your library, torrent or trash folders can be deleted here")
+    reason = _tree_delete_block(path, cfg)
+    if reason:
+        raise HTTPException(403, f"Protected folder: {reason}")
     trash = cfg["trash_dir"]
     in_trash = bool(trash) and fsops.is_within(path, [trash])
     try:
         # Items already in the trash folder are deleted for good, not moved into it again.
-        action = fsops.remove_path(path, roots, {**cfg, "trash_dir": ""} if in_trash else cfg)
+        action = fsops.remove_path(path, [BROWSE_ROOT], {**cfg, "trash_dir": ""} if in_trash else cfg)
     except Exception as e:
         raise HTTPException(400, str(e))
     with job.lock:

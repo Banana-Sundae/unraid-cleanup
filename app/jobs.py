@@ -38,12 +38,13 @@ class Job:
         return d
 
 
-def start(kind: str, params: dict, fn) -> Job:
+def start(kind: str, params: dict, fn, pass_job: bool = False) -> Job:
+    """Run fn(progress) in a thread, or fn(job) with pass_job=True (for jobs that publish partial results)."""
     job = Job(kind, params)
 
     def run():
         try:
-            job.result = fn(job.set_progress)
+            job.result = fn(job if pass_job else job.set_progress)
             job.status = "done"
         except Exception as e:  # surfaced to the UI
             log.exception("job %s failed", kind)

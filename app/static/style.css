@@ -206,6 +206,7 @@ dialog menu .spacer { flex: 1; }
 
 /* ---------------- auth page ---------------- */
 .auth-body { display: grid; place-items: center; min-height: 100vh; padding: 20px; }
+.auth-main { display: contents; }
 .auth-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 28px;
   width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 12px; }
 .auth-card h1::before { content: "◉ "; color: var(--accent); }

@@ -8,17 +8,20 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body class="auth-body">
-  <form class="auth-card" id="form" autocomplete="on">
+  <form class="auth-card" id="form" method="post" action="/api/auth/login" autocomplete="on">
     <h1>Unraid Tools</h1>
     <p class="muted" id="intro"></p>
-    <label>Username
-      <input type="text" id="username" name="username" autocomplete="username" required autofocus></label>
-    <label>Password
-      <input type="password" id="password" name="password" required></label>
-    <label id="confirm-row" hidden>Confirm password
-      <input type="password" id="confirm" autocomplete="new-password"></label>
+    <label for="username">Username</label>
+    <input type="text" id="username" name="username" autocomplete="username" autocapitalize="none"
+           spellcheck="false" required autofocus>
+    <label for="password">Password</label>
+    <input type="password" id="password" name="password" autocomplete="current-password" required>
+    <div id="confirm-row" hidden>
+      <label for="confirm">Confirm password</label>
+      <input type="password" id="confirm" name="confirm" autocomplete="new-password">
+    </div>
     <div class="status err" id="error"></div>
-    <button class="primary" type="submit" id="submit"></button>
+    <button class="primary" type="submit" id="submit">Sign in</button>
     <p class="muted small" id="footnote"></p>
   </form>
   <script src="/static/auth.js"></script>

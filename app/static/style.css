@@ -209,7 +209,10 @@ dialog menu .spacer { flex: 1; }
 .auth-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 28px;
   width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 12px; }
 .auth-card h1::before { content: "◉ "; color: var(--accent); }
-.auth-card label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.auth-card label { font-size: 13px; color: var(--muted); margin-bottom: -8px; }
+#confirm-row { display: flex; flex-direction: column; gap: 4px; }
+#confirm-row label { margin-bottom: 0; }
+#confirm-row[hidden] { display: none; }
 .auth-card input { width: 100%; }
 .auth-card .primary { padding: 9px; margin-top: 4px; }
 

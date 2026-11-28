@@ -51,6 +51,9 @@ DEFAULTS = {
     "alert_db_growth_gb": 0.5,   # per week; 0 = don't check
     "alert_pool_pct": 85,
     "alert_disk_temp_c": 50,
+
+    # --- Plex database tools ---
+    "plex_container": "",        # Docker container name of Plex Media Server
 }
 
 ALERT_NUMBERS = ("alert_interval_hours", "alert_db_gb", "alert_db_growth_gb", "alert_pool_pct", "alert_disk_temp_c")
@@ -189,6 +192,7 @@ def _normalise(cfg: dict) -> None:
         cfg[key] = _clean_path(cfg[key])
     cfg["alert_webhook_url"] = str(cfg.get("alert_webhook_url") or "").strip()
     cfg["alert_webhook_kind"] = str(cfg.get("alert_webhook_kind") or "ntfy").strip().lower()
+    cfg["plex_container"] = str(cfg.get("plex_container") or "").strip()
     if isinstance(cfg["video_extensions"], list):
         exts = []
         for e in cfg["video_extensions"]:

@@ -11,6 +11,8 @@ services:
       # The share holding your media and downloads. Change the left side to your share.
       # Inside the app it appears as /data; pick folders under it in Settings.
       - /mnt/user/YOUR_SHARE:/data
+      # Optional, for the Plex database tab (stops/starts Plex). Gives the app control over all containers.
+      - /var/run/docker.sock:/var/run/docker.sock
       # Optional, read-only: Server health, App databases, Cache and mover, Alerts
       - /mnt:/host/mnt:ro,rslave
       - /var/local/emhttp:/host/emhttp:ro

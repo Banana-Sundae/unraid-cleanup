@@ -1,6 +1,6 @@
 # Unraid Cleanup
 
-A small web app, protected by a login, for freeing space on an Unraid server.
+A small web app, protected by a login, for freeing space on an Unraid server and keeping Plex's database healthy.
 
 | Tab | What it does | How it deletes |
 |---|---|---|
@@ -8,6 +8,7 @@ A small web app, protected by a login, for freeing space on an Unraid server.
 | **Duplicates** | TV: the same `SxxEyy` twice in one show. Movies: more than one video file in one movie folder. Optional HD↔4K cross-library mode | You pick, it confirms, then deletes (or moves to trash) |
 | **Large shows/movies** | The biggest shows and movies across all libraries (default over 50 GB), with HD and 4K versions grouped into one expandable row. Each version is matched to the Sonarr or Radarr instance that manages it, 4K instances included | **Only through Sonarr/Radarr**: delete a series or movie, or one season's files (unmonitoring it). Search box to filter by name. When deleting, if the same show/movie is also in another instance (e.g. a synced 4K one), you're offered an optional checkbox to delete it there too. When deleting a 4K version, the copy that stays can be switched from its 4K profile (e.g. Ultra-HD) to a 1080p one: pick the profile per instance in **Settings → Connections**, and confirm or change it in the delete dialog. **Explore** opens any folder in the disk usage browser |
 | **Disk usage** | A built-in browser: scan a folder once, then click through it. Sort by any column, filter by size / % / file count / folders vs files, and search names | Select items (select-all covers only what's shown) and delete them after a confirmation that lists every path and size; anything not going to the trash needs an explicit "permanently deleted" tick |
+| **Plex database** | Stops your Plex container, backs up its database, runs an integrity check, and on request repairs it or restores an older backup (Plex's own dated ones or the app's), then starts Plex again. Same steps as [ChuckPa's PlexDBRepair](https://github.com/ChuckPa/PlexDBRepair) | Never deletes. A repaired database only replaces the original after it passes the integrity check, and a backup is always taken first |
 
 ### Server tools (read only)
 
@@ -19,7 +20,7 @@ A small web app, protected by a login, for freeing space on an Unraid server.
 | **Alerts** | Scheduled checks (every 6 hours by default) for a stopped array, disabled disks, disk errors and temperature, parity errors, full pools and big or fast-growing databases. One notification per new problem, to ntfy, a Discord webhook or any JSON webhook. Set up in **Settings → Server tools** |
 
 These need two optional read-only paths in the container template, **Unraid /mnt** (`/mnt` → `/host/mnt`) and
-**Unraid status** (`/var/local/emhttp` → `/host/emhttp`). Without them the tabs say what's missing. Unraid's status
+**Unraid status** (`/var/local/emhttp` → `/host/emhttp`). Without them the tabs say what's missing. Unraid keeps its own saved copy of the template, so on an existing container add both paths by hand: **Docker** tab → the container → **Edit** → **Add another Path**, Access Mode **Read Only**. Unraid's status
 files are internal to Unraid, so a future Unraid update could change what they hold.
 
 Nothing is deleted without a confirm dialog. Every deletion is written to `/config/deletions.log`.
@@ -42,6 +43,7 @@ GitHub builds the image automatically on every push to `main` and publishes it t
    * **Web UI port**: `8080` (change it if something else uses 8080)
    * **Appdata**: `/mnt/user/appdata/unraid-cleanup`
    * **Data share**: the share holding your media and downloads, e.g. `/mnt/user/media`. Inside the app it appears as `/data`
+   * **Docker socket** (optional, for the Plex database tab): `/var/run/docker.sock`. Leave it empty if you don't use that tab. See [Plex database](#plex-database) for what this access means
 4. Click the container icon → **WebUI**. You'll be sent to **Create account** (first start only).
 5. Work through **Settings** in the sidebar (see [Settings](#settings) below).
 
@@ -142,6 +144,29 @@ These build a fake library with sparse files, run a fake Sonarr/Radarr, and exer
 * **Cross-seeds.** If a cross-seed is hardlinked to a download, deleting only one of them frees nothing. The **Frees** figure counts that space only when both are selected.
 * **Duplicates.** Sonarr and Radarr only track one file per episode or movie. The `untracked` copy is the stray. **Auto-select: untracked only** picks just those. When deleting, you can have the app **rescan** the series/movie in Sonarr/Radarr (so it picks up the remaining copy if you deleted the one it tracked) and **unmonitor** the episode/movie so another copy isn't downloaded. Each duplicate group also has its own **Unmonitor** button.
 
+## Plex database
+
+The **Plex database** tab needs the Docker socket (`/var/run/docker.sock`) mounted into this container, so it can stop
+and start Plex. **That gives this app full control over every container on the server**, so keep its login strong.
+Leave the socket out if you don't want the tab; everything else works without it.
+
+How it works:
+1. Pick your Plex container in the tab. Its appdata folder is found from Docker; no paths to enter.
+2. **Check database** stops Plex, copies the database files (`com.plexapp.plugins.library.db`, the blobs database and their `-wal`/`-shm` files) into
+   `unraid-cleanup-backups/<date>` next to the database, runs `PRAGMA integrity_check`, and starts Plex again.
+3. **Repair database…** does the same backup and check, then for each database: exports everything, imports it into a new file,
+   checks the new file, reindexes it, and only when every database rebuilt cleanly swaps them in. If anything fails the
+   originals are left as they were.
+
+The SQLite commands run in a temporary container made from your Plex image, using **Plex SQLite** (a stock `sqlite3` can
+damage Plex's database), with only the Plex appdata mounted and no network. Plex is only started again if it was running before.
+4. **Restore a backup** lists the dated copies Plex makes itself (`com.plexapp.plugins.library.db-YYYY-MM-DD`, from its
+   scheduled *Backup database* task) and the app's own backups, all from the `Databases` folder in Plex's appdata. Listing
+   doesn't stop Plex. **Restore…** stops Plex, backs up the current database, checks the chosen backup's integrity, swaps
+   it in only if it's healthy, and starts Plex again. Like PlexDBRepair's restore, anything added since that backup is lost.
+
+Backups are never removed by the app; delete old ones from the Plex appdata folder yourself.
+
 ## Environment variables
 
 | Var | Default | |
@@ -153,3 +178,4 @@ These build a fake library with sparse files, run a fake Sonarr/Radarr, and exer
 | `HOST_EMHTTP` | `/host/emhttp` | where Unraid's `/var/local/emhttp` is mounted (server tools) |
 | `APPDATA_ROOT` | `$HOST_MNT/user/appdata` | appdata folder for App databases (Settings → Server tools overrides it) |
 | `DISABLE_SCHEDULER` | unset | `1` turns off scheduled alert checks |
+| `DOCKER_SOCK` | `/var/run/docker.sock` | where the Plex database tab finds Docker |

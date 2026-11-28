@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import alerts, arr, auth, config, dbhealth, fsops, hostinfo, jobs, plex, scanners, tree
 
-app = FastAPI(title="Unraid Cleanup", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Unraid Tools", docs_url=None, redoc_url=None, openapi_url=None)
 STATIC = Path(__file__).parent / "static"
 
 # Reachable without a session (the login/setup pages and what they need)

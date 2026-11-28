@@ -116,7 +116,7 @@ function route() {
   $("#sidebar").classList.toggle("in-settings", page.startsWith("settings/"));
   $("#page-title").textContent = PAGE_TITLES[page];
   $("#settings-actions").hidden = !DRAFT_PAGES.includes(page);
-  document.title = `${PAGE_TITLES[page]} · Unraid Cleanup`;
+  document.title = `${PAGE_TITLES[page]} · Unraid Tools`;
   if (window.onSettingsPage) window.onSettingsPage(page);
   if (window.onServerPage) window.onServerPage(page);
 }

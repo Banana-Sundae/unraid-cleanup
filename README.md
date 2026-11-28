@@ -1,4 +1,4 @@
-# Unraid Cleanup
+# Unraid Tools
 
 A small web app, protected by a login, for freeing space on an Unraid server and keeping Plex's database healthy.
 
@@ -30,18 +30,18 @@ Nothing is deleted without a confirm dialog. Every deletion is written to `/conf
 ## Install on Unraid
 
 GitHub builds the image automatically on every push to `main` and publishes it to
-`ghcr.io/banana-sundae/unraid-cleanup:latest`.
+`ghcr.io/banana-sundae/unraid-tools:latest`.
 
 ### Option A: Unraid template (recommended)
 
 1. Open an Unraid terminal (the `>_` icon top right) and run:
    ```bash
-   wget -O /boot/config/plugins/dockerMan/templates-user/my-unraid-cleanup.xml https://raw.githubusercontent.com/Banana-Sundae/unraid-cleanup/main/unraid/unraid-cleanup.xml
+   wget -O /boot/config/plugins/dockerMan/templates-user/my-unraid-tools.xml https://raw.githubusercontent.com/Banana-Sundae/unraid-tools/main/unraid/unraid-tools.xml
    ```
-2. **Docker** tab → **Add Container** → **Template** dropdown → pick **unraid-cleanup** under *User templates*.
+2. **Docker** tab → **Add Container** → **Template** dropdown → pick **unraid-tools** under *User templates*.
 3. Check the three fields, then click **Apply**:
    * **Web UI port**: `8080` (change it if something else uses 8080)
-   * **Appdata**: `/mnt/user/appdata/unraid-cleanup`
+   * **Appdata**: `/mnt/user/appdata/unraid-tools`
    * **Data share**: the share holding your media and downloads, e.g. `/mnt/user/media`. Inside the app it appears as `/data`
    * **Docker socket** (optional, for the Plex database tab): `/var/run/docker.sock`. Leave it empty if you don't use that tab. See [Plex database](#plex-database) for what this access means
 4. Click the container icon → **WebUI**. You'll be sent to **Create account** (first start only).
@@ -58,9 +58,25 @@ docker compose up -d
 
 ### Option C: build on the server from source
 ```bash
-git clone https://github.com/Banana-Sundae/unraid-cleanup.git && cd unraid-cleanup && docker build -t unraid-cleanup .
+git clone https://github.com/Banana-Sundae/unraid-tools.git && cd unraid-tools && docker build -t unraid-tools .
 ```
-Then follow Option A, but set **Repository** to `unraid-cleanup`.
+Then follow Option A, but set **Repository** to `unraid-tools`.
+
+### Moving from unraid-cleanup
+
+The app used to be called **unraid-cleanup**. The old image name is still published for now, so an old container keeps
+updating, but switch when you can. Editing the container keeps all its paths and settings (Docker socket, `/host/mnt`,
+`/host/emhttp`, Data share), because Unraid edits its own saved copy of the template:
+
+1. **Docker** tab → click the **unraid-cleanup** icon → **Edit**.
+2. Change **Name** to `unraid-tools` and **Repository** to `ghcr.io/banana-sundae/unraid-tools:latest`.
+   Optionally set **Icon URL** (shown with **Advanced View**) to
+   `https://raw.githubusercontent.com/Banana-Sundae/unraid-tools/main/unraid/icon.png`.
+3. Leave **Appdata** as it is (`/mnt/user/appdata/unraid-cleanup`). The folder name doesn't matter, and your login,
+   settings and deletion log stay where they are.
+4. Click **Apply**. Unraid pulls the new image and recreates the container under the new name.
+
+Plex database backups made under the old name stay in `unraid-cleanup-backups` and are still listed and restorable.
 
 ---
 
@@ -70,7 +86,7 @@ Then follow Option A, but set **Repository** to `unraid-cleanup`.
 * Sessions last 7 days, in an HttpOnly, SameSite=Strict cookie.
 * After 5 failed logins from one IP within 5 minutes, that IP must wait.
 * **Settings → Security** changes the username/password. This signs out every other device.
-* **Forgot the password?** Delete `/mnt/user/appdata/unraid-cleanup/auth.json` and reload the page. You'll be asked to create an account again. Your settings are kept.
+* **Forgot the password?** Delete `/mnt/user/appdata/unraid-tools/auth.json` and reload the page. You'll be asked to create an account again. Your settings are kept.
 * There is no terminal in the app: everything is plain web pages and JSON calls behind the login.
 * Until you create the account, anyone who can reach the port could create it. Do the setup right after the first start. Don't expose this app to the internet; use a VPN (e.g. WireGuard or Tailscale) for remote access.
 
@@ -131,7 +147,7 @@ These build a fake library with sparse files, run a fake Sonarr/Radarr, and exer
 **2. On Unraid, before deleting anything real:**
 1. In **Settings → Cleanup rules**, turn on **Move files to a trash folder** and click **Save changes**. Deletes now *move* files there instead, and the banner at the top confirms it.
 2. Run each scan and sanity-check the lists. Scans only read files.
-3. Delete one small item from each tab. Check it appears under `.cleanup-trash/<date>/…` and in `/mnt/user/appdata/unraid-cleanup/deletions.log`.
+3. Delete one small item from each tab. Check it appears under `.cleanup-trash/<date>/…` and in `/mnt/user/appdata/unraid-tools/deletions.log`.
 4. For Sonarr, pick a show you don't mind losing. Try **Delete season files…** first, then check Sonarr shows the season unmonitored with no files.
 5. When you're happy, empty the trash folder yourself. You can also turn the trash folder off to delete permanently.
 

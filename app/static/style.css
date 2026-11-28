@@ -277,3 +277,17 @@ table.confirm-list tfoot td { border-top: 1px solid var(--border); }
 /* filled instance badge = item is in that Sonarr/Radarr instance */
 .badge.arr { background: rgba(88, 166, 255, .16); border-color: var(--info); color: #9ccbff; font-weight: 600; }
 .badge.arr.k4 { background: rgba(163, 113, 247, .2); border-color: #a371f7; color: #d2b6ff; }
+
+/* ---------- server tools ---------- */
+.navhead { padding: 14px 18px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+h3.section { font-size: 14px; margin: 18px 0 8px; }
+.stat.bad b { color: var(--danger); }
+.stat.okv b { color: var(--ok); }
+.bar { display: inline-block; width: 90px; height: 8px; border-radius: 4px; background: var(--panel2);
+  vertical-align: middle; margin-right: 6px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--info); }
+.bar i.warn { background: var(--warn); }
+.bar i.bad { background: var(--danger); }
+.hintlist { margin: 4px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+.alert-row { display: flex; gap: 10px; align-items: baseline; }
+.field > select { grid-column: 2; justify-self: start; }

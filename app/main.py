@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import arr, auth, config, fsops, jobs, scanners, tree
+from . import alerts, arr, auth, config, dbhealth, fsops, hostinfo, jobs, scanners, tree
 
 app = FastAPI(title="Unraid Cleanup", docs_url=None, redoc_url=None, openapi_url=None)
 STATIC = Path(__file__).parent / "static"
@@ -209,6 +209,8 @@ def info():
         "browse_root": BROWSE_ROOT,
         "disk_usage_path": cfg["disk_usage_path"] or DATA_ROOT,
         "trash_dir": cfg["trash_dir"],
+        "host": hostinfo.available(),
+        "appdata_dir": dbhealth.appdata_dir(cfg),
     }
 
 
@@ -221,6 +223,7 @@ class ScanReq(BaseModel):
     folders: list[str] | None = None
     media: list[str] | None = None
     path: str | None = None
+    pool: str | None = None
 
 
 SCANS = {
@@ -229,6 +232,8 @@ SCANS = {
     "dupes_movies": lambda cfg, p, r: scanners.scan_duplicates(cfg, p, "movies", r.cross_library),
     "large": lambda cfg, p, r: scanners.scan_large(cfg, p, r.min_gb, r.media),
     "tree": lambda cfg, p, r: tree.scan_tree(r.path, p),
+    "databases": lambda cfg, p, r: dbhealth.scan(cfg, p),
+    "cache": lambda cfg, p, r: hostinfo.cache_scan(r.pool or "", p, tree.scan_tree),
 }
 
 
@@ -586,3 +591,74 @@ def arr_set_profile(req: ProfileReq):
     what = _arr_call(lambda: arr.set_quality_profile(inst, req.kind, req.id, req.profile_id))
     fsops.log(f"{req.kind}[{req.instance}] id={req.id}: {what}")
     return {"ok": True, "detail": what}
+
+
+# ---------------------------------------------------------------- server tools (read only)
+
+@app.on_event("startup")
+def _start_scheduler():
+    if os.environ.get("DISABLE_SCHEDULER") != "1":
+        alerts.start_scheduler()
+
+
+@app.get("/api/server/health")
+def server_health():
+    return {
+        "available": hostinfo.available(),
+        "array": hostinfo.array_state(),
+        "disks": hostinfo.disks(),
+        "pools": hostinfo.pools(),
+        "alerts": alerts.load_state()["active"],
+    }
+
+
+@app.get("/api/server/pools")
+def server_pools():
+    return hostinfo.pools()
+
+
+class DbCheckReq(BaseModel):
+    job_id: str
+    id: str
+
+
+@app.post("/api/db/check")
+def db_full_check(req: DbCheckReq):
+    """Full integrity_check of one database from a finished scan (never a path from the browser)."""
+    job = jobs.get(req.job_id)
+    if not job or job.kind != "databases" or job.status != "done":
+        raise HTTPException(404, "database scan not found — scan again")
+    db = next((d for d in job.result["databases"] if d["id"] == req.id), None)
+    if not db:
+        raise HTTPException(404, "unknown database")
+
+    def run(progress):
+        progress(f"checking {db['rel']}")
+        res = dbhealth.inspect(db["path"], "full")
+        with job.lock:
+            db.update({k: res[k] for k in ("integrity", "error", "snapshot")})
+            db["integrity_skipped"] = False
+            db["hints"] = dbhealth.hints(db)
+        return {"id": db["id"], "rel": db["rel"], **res}
+
+    return {"job_id": jobs.start("db_check", {"id": req.id, "rel": db["rel"]}, run).id}
+
+
+@app.get("/api/alerts")
+def alerts_state():
+    return alerts.load_state()
+
+
+@app.post("/api/alerts/run")
+async def alerts_run():
+    return await run_in_threadpool(alerts.run)
+
+
+@app.post("/api/alerts/test")
+async def alerts_test():
+    try:
+        await run_in_threadpool(alerts.send, config.load(), "Unraid tools: test notification",
+                                "If you can read this, alerts will reach you.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}

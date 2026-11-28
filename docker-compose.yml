@@ -11,3 +11,6 @@ services:
       # The share holding your media and downloads. Change the left side to your share.
       # Inside the app it appears as /data; pick folders under it in Settings.
       - /mnt/user/YOUR_SHARE:/data
+      # Optional, read-only: Server health, App databases, Cache and mover, Alerts
+      - /mnt:/host/mnt:ro,rslave
+      - /var/local/emhttp:/host/emhttp:ro

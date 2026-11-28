@@ -9,6 +9,19 @@ A small web app, protected by a login, for freeing space on an Unraid server.
 | **Large shows/movies** | The biggest shows and movies across all libraries (default over 50 GB), with HD and 4K versions grouped into one expandable row. Each version is matched to the Sonarr or Radarr instance that manages it, 4K instances included | **Only through Sonarr/Radarr**: delete a series or movie, or one season's files (unmonitoring it). Search box to filter by name. When deleting, if the same show/movie is also in another instance (e.g. a synced 4K one), you're offered an optional checkbox to delete it there too. When deleting a 4K version, the copy that stays can be switched from its 4K profile (e.g. Ultra-HD) to a 1080p one: pick the profile per instance in **Settings → Connections**, and confirm or change it in the delete dialog. **Explore** opens any folder in the disk usage browser |
 | **Disk usage** | A built-in browser: scan a folder once, then click through it. Sort by any column, filter by size / % / file count / folders vs files, and search names | Select items (select-all covers only what's shown) and delete them after a confirmation that lists every path and size; anything not going to the trash needs an explicit "permanently deleted" tick |
 
+### Server tools (read only)
+
+| Tab | What it shows |
+|---|---|
+| **Server health** | Array state, last parity check, every disk's status, temperature, errors and free space, and pool usage. Read from Unraid's own status files, so sleeping disks are not spun up |
+| **App databases** | Every SQLite database in appdata (autobrr, Sonarr, Radarr, Plex and so on), biggest first, with growth over the last week, free space inside the file, its biggest tables, an integrity check and tips for shrinking it. Opened read-only; nothing is changed |
+| **Cache and mover** | What fills each pool, share by share, and what the mover will do with it on its next run. Flags files sitting on a pool that the mover will leave there |
+| **Alerts** | Scheduled checks (every 6 hours by default) for a stopped array, disabled disks, disk errors and temperature, parity errors, full pools and big or fast-growing databases. One notification per new problem, to ntfy, a Discord webhook or any JSON webhook. Set up in **Settings → Server tools** |
+
+These need two optional read-only paths in the container template, **Unraid /mnt** (`/mnt` → `/host/mnt`) and
+**Unraid status** (`/var/local/emhttp` → `/host/emhttp`). Without them the tabs say what's missing. Unraid's status
+files are internal to Unraid, so a future Unraid update could change what they hold.
+
 Nothing is deleted without a confirm dialog. Every deletion is written to `/config/deletions.log`.
 
 ---
@@ -135,4 +148,8 @@ These build a fake library with sparse files, run a fake Sonarr/Radarr, and exer
 |---|---|---|
 | `WEB_PORT` | 8080 | UI port inside the container |
 | `DATA_ROOT` | `/data` | the folder picker and disk usage can't go outside this folder (`NCDU_ROOT` from older versions still works) |
-| `CONFIG_DIR` | `/config` | settings.json, auth.json, deletions.log |
+| `CONFIG_DIR` | `/config` | settings.json, auth.json, deletions.log, alerts.json, db_history.json |
+| `HOST_MNT` | `/host/mnt` | where Unraid's `/mnt` is mounted (server tools) |
+| `HOST_EMHTTP` | `/host/emhttp` | where Unraid's `/var/local/emhttp` is mounted (server tools) |
+| `APPDATA_ROOT` | `$HOST_MNT/user/appdata` | appdata folder for App databases (Settings → Server tools overrides it) |
+| `DISABLE_SCHEDULER` | unset | `1` turns off scheduled alert checks |

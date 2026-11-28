@@ -286,3 +286,16 @@ h3.p-section { margin: 28px 0 8px; font-size: 15px; }
 #p-backups td { vertical-align: middle; }
 .stat.ok b { color: var(--ok, #5fbf7a); }
 .stat.bad b { color: var(--danger); }
+/* ---------- server tools ---------- */
+.navhead { padding: 14px 18px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+h3.section { font-size: 14px; margin: 18px 0 8px; }
+.stat.bad b { color: var(--danger); }
+.stat.okv b { color: var(--ok); }
+.bar { display: inline-block; width: 90px; height: 8px; border-radius: 4px; background: var(--panel2);
+  vertical-align: middle; margin-right: 6px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--info); }
+.bar i.warn { background: var(--warn); }
+.bar i.bad { background: var(--danger); }
+.hintlist { margin: 4px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+.alert-row { display: flex; gap: 10px; align-items: baseline; }
+.field > select { grid-column: 2; justify-self: start; }

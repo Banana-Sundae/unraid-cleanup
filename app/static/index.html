@@ -16,6 +16,11 @@
     <a href="#/dupes" data-page="dupes"><span class="ico">⧉</span> Duplicates</a>
     <a href="#/large" data-page="large"><span class="ico">▤</span> Large shows/movies</a>
     <a href="#/disk" data-page="disk"><span class="ico">◔</span> Disk usage</a>
+    <div class="navhead">Server</div>
+    <a href="#/health" data-page="health"><span class="ico">♥</span> Server health</a>
+    <a href="#/databases" data-page="databases"><span class="ico">≣</span> App databases</a>
+    <a href="#/cache" data-page="cache"><span class="ico">⚡</span> Cache and mover</a>
+    <a href="#/alerts" data-page="alerts"><span class="ico">🔔</span> Alerts</a>
     <a href="#/plex" data-page="plex"><span class="ico">⛁</span> Plex database</a>
     <a href="#/settings/libraries" data-page="settings" class="group"><span class="ico">⚙</span> Settings</a>
     <div class="subnav">
@@ -23,6 +28,7 @@
       <a href="#/settings/torrents" data-page="settings/torrents">Torrents</a>
       <a href="#/settings/cleanup" data-page="settings/cleanup">Cleanup rules</a>
       <a href="#/settings/connections" data-page="settings/connections">Connections</a>
+      <a href="#/settings/server" data-page="settings/server">Server tools</a>
       <a href="#/settings/security" data-page="settings/security">Security</a>
       <a href="#/settings/advanced" data-page="settings/advanced">Advanced</a>
     </div>
@@ -188,6 +194,122 @@
       <b>Restore</b> stops Plex, backs up the current database, checks the backup's integrity and only swaps it in if it's
       healthy, then starts Plex again. Anything added to Plex since the backup was made is lost.</p>
     <div id="p-backups"></div>
+  </section>
+
+  <!-- ============ SERVER HEALTH ============ -->
+  <section id="page-health" class="page">
+    <div class="toolbar">
+      <button class="primary" id="h-refresh">Refresh</button>
+      <span class="status" id="h-status"></span>
+    </div>
+    <p class="hint">Array, disks and pools, read from the status files Unraid already keeps. Nothing here talks to the
+      disks directly, so sleeping disks stay asleep. Temperatures show only for disks that are spun up.</p>
+    <div id="h-missing"></div>
+    <div id="h-summary" class="summary"></div>
+    <div id="h-alerts"></div>
+    <h3 class="section">Disks</h3>
+    <div id="h-disks"></div>
+    <h3 class="section">Pools</h3>
+    <div id="h-pools"></div>
+  </section>
+
+  <!-- ============ APP DATABASES ============ -->
+  <section id="page-databases" class="page">
+    <div class="toolbar">
+      <button class="primary" id="db-scan">Scan databases</button>
+      <span class="status" id="db-status"></span>
+    </div>
+    <p class="hint">Every SQLite database in your appdata folder (<code id="db-root"></code>), biggest first, with its growth
+      over the last week, free space inside the file, biggest tables and an integrity check. Databases are opened
+      <b>read-only</b>; nothing is changed. Files over 1 GB skip the quick check during a scan; use <b>Full check</b>
+      on one at a time. Growth needs at least two scans (the scheduled checks also record sizes).</p>
+    <div id="db-summary" class="summary"></div>
+    <div id="db-results"></div>
+  </section>
+
+  <!-- ============ CACHE ============ -->
+  <section id="page-cache" class="page">
+    <div class="toolbar">
+      <label>Pool <select id="c-pool"></select></label>
+      <button class="primary" id="c-scan">Scan pool</button>
+      <span class="status" id="c-status"></span>
+    </div>
+    <p class="hint">What is filling a pool, share by share, and what the mover will do with it on its next run, going by
+      each share's settings in Unraid. Shares marked <span class="badge orphan">won't move</span> have files on the pool
+      that the mover leaves alone. Expand a share to see its biggest folders.</p>
+    <div id="c-missing"></div>
+    <div id="c-summary" class="summary"></div>
+    <div id="c-results"></div>
+  </section>
+
+  <!-- ============ ALERTS ============ -->
+  <section id="page-alerts" class="page">
+    <div class="toolbar">
+      <button class="primary" id="a-run">Check now</button>
+      <button id="a-test">Send test notification</button>
+      <a href="#/settings/server" class="small">Thresholds and notifications</a>
+      <span class="status" id="a-status"></span>
+    </div>
+    <p class="hint">Read-only checks of the array, disks, pools and app database sizes, run on a schedule. You get one
+      notification when a problem first appears, not one per check while it lasts.</p>
+    <div id="a-summary" class="summary"></div>
+    <div id="a-active"></div>
+    <h3 class="section">History</h3>
+    <div id="a-log"></div>
+  </section>
+
+  <!-- ============ SETTINGS: SERVER TOOLS ============ -->
+  <section id="page-settings/server" class="page settings-page">
+    <div class="card">
+      <h3>App databases</h3>
+      <div class="field">
+        <label for="f-appdata">Appdata folder</label>
+        <input type="text" id="f-appdata" data-bind="appdata_path" placeholder="/host/mnt/user/appdata">
+        <small>As this container sees it. Leave empty for the default. Needs the <b>Unraid /mnt</b> mount (or an
+          appdata mount) in the container template; read-only is enough.</small>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Scheduled checks</h3>
+      <div class="field">
+        <label for="f-a-int">Check every</label>
+        <div class="with-unit"><input type="number" id="f-a-int" min="0" step="1" data-bind="alert_interval_hours" data-type="number"><span>hours (0 = off)</span></div>
+      </div>
+      <div class="field">
+        <label for="f-a-db">Database bigger than</label>
+        <div class="with-unit"><input type="number" id="f-a-db" min="0" step="0.5" data-bind="alert_db_gb" data-type="number"><span>GB (0 = off)</span></div>
+      </div>
+      <div class="field">
+        <label for="f-a-grow">Database grew by</label>
+        <div class="with-unit"><input type="number" id="f-a-grow" min="0" step="0.1" data-bind="alert_db_growth_gb" data-type="number"><span>GB in a week (0 = off)</span></div>
+      </div>
+      <div class="field">
+        <label for="f-a-pool">Pool fuller than</label>
+        <div class="with-unit"><input type="number" id="f-a-pool" min="0" max="100" step="1" data-bind="alert_pool_pct" data-type="number"><span>% (0 = off)</span></div>
+      </div>
+      <div class="field">
+        <label for="f-a-temp">Disk hotter than</label>
+        <div class="with-unit"><input type="number" id="f-a-temp" min="0" step="1" data-bind="alert_disk_temp_c" data-type="number"><span>°C (0 = off)</span></div>
+      </div>
+      <small class="muted">Disabled or missing disks, disk errors, a stopped array and parity errors are always checked.</small>
+    </div>
+    <div class="card">
+      <h3>Notifications</h3>
+      <div class="field">
+        <label for="f-a-kind">Send to</label>
+        <select id="f-a-kind" data-bind="alert_webhook_kind">
+          <option value="ntfy">ntfy</option>
+          <option value="discord">Discord webhook</option>
+          <option value="json">Other webhook (JSON)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="f-a-url">URL</label>
+        <input type="text" id="f-a-url" data-bind="alert_webhook_url" placeholder="https://ntfy.sh/your-private-topic" autocomplete="off" spellcheck="false">
+        <small>Stored like an API key and shown masked. Leave the masked value as it is to keep it. Empty = alerts only
+          show on the Alerts page.</small>
+      </div>
+    </div>
   </section>
 
   <!-- ============ SETTINGS: LIBRARIES ============ -->
@@ -399,5 +521,6 @@
 
 <script src="/static/app.js"></script>
 <script src="/static/settings.js"></script>
+<script src="/static/server.js"></script>
 </body>
 </html>

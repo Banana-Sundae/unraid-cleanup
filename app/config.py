@@ -42,9 +42,22 @@ DEFAULTS = {
     "sonarr_instances": [],
     "radarr_instances": [],
 
+    # --- Server tools (read-only reports) ---
+    "appdata_path": "",          # empty = APPDATA_ROOT, else /host/mnt/user/appdata
+    "alert_interval_hours": 6,   # scheduled checks; 0 = off
+    "alert_webhook_kind": "ntfy",  # ntfy | discord | json
+    "alert_webhook_url": "",     # secret-ish: masked like API keys
+    "alert_db_gb": 2,            # 0 = don't check
+    "alert_db_growth_gb": 0.5,   # per week; 0 = don't check
+    "alert_pool_pct": 85,
+    "alert_disk_temp_c": 50,
+
     # --- Plex database tools ---
     "plex_container": "",        # Docker container name of Plex Media Server
 }
+
+ALERT_NUMBERS = ("alert_interval_hours", "alert_db_gb", "alert_db_growth_gb", "alert_pool_pct", "alert_disk_temp_c")
+WEBHOOK_KINDS = ("ntfy", "discord", "json")
 
 INSTANCE_KEYS = ("sonarr_instances", "radarr_instances")
 _lock = threading.Lock()
@@ -122,6 +135,7 @@ def masked(cfg: dict) -> dict:
     for key in INSTANCE_KEYS:
         for inst in out[key]:
             inst["api_key"] = mask_key(inst.get("api_key", ""))
+    out["alert_webhook_url"] = mask_key(out.get("alert_webhook_url", ""))
     return out
 
 
@@ -150,6 +164,9 @@ def save(new: dict) -> tuple[dict, list[str]]:
             if k.startswith(MASK):
                 inst["api_key"] = old.get(inst["id"], {}).get("api_key", "")
 
+    if str(merged.get("alert_webhook_url") or "").startswith(MASK):
+        merged["alert_webhook_url"] = current.get("alert_webhook_url", "")
+
     _normalise(merged)
     warnings = validate(merged)
     with _lock:
@@ -171,8 +188,10 @@ def _normalise(cfg: dict) -> None:
                     seen.add(p)
                     out.append(p)
             cfg[key] = out
-    for key in ("trash_dir", "disk_usage_path"):
+    for key in ("trash_dir", "disk_usage_path", "appdata_path"):
         cfg[key] = _clean_path(cfg[key])
+    cfg["alert_webhook_url"] = str(cfg.get("alert_webhook_url") or "").strip()
+    cfg["alert_webhook_kind"] = str(cfg.get("alert_webhook_kind") or "ntfy").strip().lower()
     cfg["plex_container"] = str(cfg.get("plex_container") or "").strip()
     if isinstance(cfg["video_extensions"], list):
         exts = []
@@ -216,6 +235,17 @@ def validate(cfg: dict) -> list[str]:
     for key in ("torrent_max_age_days", "large_folder_min_gb", "large_folder_limit"):
         if isinstance(cfg[key], bool) or not isinstance(cfg[key], (int, float)) or cfg[key] < 0:
             raise ValueError(f"'{key}' must be a non-negative number")
+    for key in ALERT_NUMBERS:
+        if cfg[key] is None:
+            cfg[key] = 0
+        if isinstance(cfg[key], bool) or not isinstance(cfg[key], (int, float)) or cfg[key] < 0:
+            raise ValueError(f"'{key}' must be a non-negative number")
+    if cfg["alert_webhook_kind"] not in WEBHOOK_KINDS:
+        raise ValueError(f"'alert_webhook_kind' must be one of {', '.join(WEBHOOK_KINDS)}")
+    if cfg["alert_webhook_url"] and not cfg["alert_webhook_url"].startswith(("http://", "https://")):
+        raise ValueError("Notification URL must start with http:// or https://")
+    if cfg["appdata_path"] and not cfg["appdata_path"].startswith("/"):
+        raise ValueError("Appdata folder must be an absolute path")
     if cfg["large_folder_limit"] < 1:
         raise ValueError("'large_folder_limit' must be at least 1")
 

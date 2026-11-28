@@ -87,8 +87,10 @@ const PAGE_TITLES = {
   "settings/libraries": "Settings › Media libraries", "settings/torrents": "Settings › Torrents",
   "settings/cleanup": "Settings › Cleanup rules", "settings/connections": "Settings › Connections",
   "settings/security": "Settings › Security", "settings/advanced": "Settings › Advanced",
+  health: "Server health", databases: "App databases", cache: "Cache and mover", alerts: "Alerts",
+  "settings/server": "Settings › Server tools",
 };
-const DRAFT_PAGES = ["settings/libraries", "settings/torrents", "settings/cleanup"];
+const DRAFT_PAGES = ["settings/libraries", "settings/torrents", "settings/cleanup", "settings/server"];
 let currentPage = null;
 
 function route() {
@@ -116,6 +118,7 @@ function route() {
   $("#settings-actions").hidden = !DRAFT_PAGES.includes(page);
   document.title = `${PAGE_TITLES[page]} · Unraid Cleanup`;
   if (window.onSettingsPage) window.onSettingsPage(page);
+  if (window.onServerPage) window.onServerPage(page);
 }
 window.addEventListener("hashchange", route);
 

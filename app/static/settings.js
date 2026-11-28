@@ -116,7 +116,7 @@ $$(".add-path").forEach((b) => b.addEventListener("click", async () => {
 $$(".browse").forEach((b) => b.addEventListener("click", async () => {
   const input = document.getElementById(b.dataset.target);
   if (input.disabled) return;
-  const p = await pickFolder(input.value);
+  const p = await pickFolder(input.value || (b.dataset.start === "appdata" ? INFO.appdata_dir : ""), b.dataset.root || "data");
   if (!p) return;
   input.value = p;
   input.dispatchEvent(new Event("input"));
@@ -167,14 +167,17 @@ $("#settings-save").addEventListener("click", async () => {
 $("#settings-discard").addEventListener("click", () => { window.settingsDiscard(); setStatus($("#settings-status"), "Changes discarded"); });
 
 // ---------------------------------------------------------------- folder picker
-let pickerState = null;
+let pickerState = null, pickerRoot = "data";
 async function pickerLoad(path) {
   $("#picker-error").textContent = "";
   let data;
   try {
-    data = await api(`/api/fs/dirs?path=${encodeURIComponent(path || "")}`);
+    data = await api(`/api/fs/dirs?root=${pickerRoot}&path=${encodeURIComponent(path || "")}`);
   } catch (e) {
-    if (path) { $("#picker-error").textContent = `${e.message} — showing the top folder instead.`; data = await api("/api/fs/dirs"); }
+    if (path) {
+      $("#picker-error").textContent = `${e.message} — showing the top folder instead.`;
+      try { data = await api(`/api/fs/dirs?root=${pickerRoot}`); } catch (e2) { $("#picker-error").textContent = e2.message; return; }
+    }
     else { $("#picker-error").textContent = e.message; return; }
   }
   pickerState = data;
@@ -186,8 +189,11 @@ async function pickerLoad(path) {
   $("#picker-list").innerHTML = rows.join("");
   $$("#picker-list li[data-path]").forEach((li) => li.addEventListener("click", () => pickerLoad(li.dataset.path)));
 }
-function pickFolder(start) {
+function pickFolder(start, root = "data") {
   const dlg = $("#picker");
+  pickerRoot = root;
+  pickerState = null;
+  $("#picker-list").innerHTML = "";
   return new Promise((resolve) => {
     const done = (v) => { dlg.close(); cleanup(); resolve(v); };
     const ok = () => done(pickerState ? pickerState.path : null);

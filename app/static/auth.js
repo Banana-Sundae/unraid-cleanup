@@ -6,13 +6,13 @@ if (setupMode) {
   $("#intro").textContent = "First start: create the account that will protect this app.";
   $("#confirm-row").hidden = false;
   $("#confirm").required = true;
-  $("#password").autocomplete = "new-password";
+  $("#form").action = "/api/auth/setup";
+  $("#password").setAttribute("autocomplete", "new-password");
   $("#password").minLength = 8;
   $("#submit").textContent = "Create account";
   $("#footnote").textContent = "Stored hashed (scrypt) in /config/auth.json. Forgot it? Delete that file and reload.";
 } else {
   $("#intro").textContent = "Sign in to continue.";
-  $("#password").autocomplete = "current-password";
   $("#submit").textContent = "Sign in";
 }
 
@@ -33,7 +33,7 @@ $("#form").addEventListener("submit", async (e) => {
       body: JSON.stringify({ username, password }),
     });
     const data = await r.json().catch(() => ({}));
-    if (r.ok) { location.href = "/"; return; }
+    if (r.ok) { location.replace("/"); return; }
     if (r.status === 409) { location.href = "/login"; return; }
     $("#error").textContent = typeof data.detail === "string" ? data.detail : "Something went wrong";
   } catch (err) {

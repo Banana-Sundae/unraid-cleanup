@@ -424,16 +424,16 @@
       <h3>Login</h3>
       <p class="hint">Changing the login signs out every other browser. Forgot it? Delete
         <code>auth.json</code> in the appdata folder and reload to create a new one.</p>
-      <form class="pw-form" id="pw-form">
-        <div class="field"><label for="pw-current">Current password</label>
-          <input type="password" id="pw-current" autocomplete="current-password" required></div>
+      <form class="pw-form" id="pw-form" method="post" action="/api/auth/change">
         <div class="field"><label for="pw-user">Username</label>
-          <input type="text" id="pw-user" autocomplete="username" required></div>
+          <input type="text" id="pw-user" name="username" autocapitalize="none" spellcheck="false" autocomplete="username" required></div>
+        <div class="field"><label for="pw-current">Current password</label>
+          <input type="password" id="pw-current" name="current-password" autocomplete="current-password" required></div>
         <div class="field"><label for="pw-new">New password</label>
-          <input type="password" id="pw-new" autocomplete="new-password" minlength="8" required>
+          <input type="password" id="pw-new" name="new-password" autocomplete="new-password" minlength="8" required>
           <small>At least 8 characters.</small></div>
         <div class="field"><label for="pw-confirm">Confirm new password</label>
-          <input type="password" id="pw-confirm" autocomplete="new-password" required></div>
+          <input type="password" id="pw-confirm" name="confirm-password" autocomplete="new-password" required></div>
         <div><button type="submit" class="primary">Change login</button> <span class="status" id="pw-status"></span></div>
       </form>
     </div>
@@ -489,7 +489,7 @@
     <input type="text" id="inst-url" placeholder="http://unraid-ip:8989">
     <small>As this container can reach it, e.g. your Unraid IP and the app's port.</small></div>
   <div class="field"><label for="inst-key">API key</label>
-    <div class="with-button"><input type="password" id="inst-key" autocomplete="off" spellcheck="false">
+    <div class="with-button"><input type="password" id="inst-key" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore spellcheck="false">
       <button id="inst-key-show" type="button">Show</button></div>
     <small id="inst-key-hint">Settings → General → Security → API Key.</small></div>
   <details>

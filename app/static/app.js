@@ -889,13 +889,14 @@ async function pLoadContainers() {
 
 function pButtons() {
   const busy = pJob && pJob.status === "running";
-  $("#p-check").disabled = $("#p-repair").disabled = busy || !$("#p-container").value;
+  $("#p-check").disabled = $("#p-repair").disabled = $("#p-bload").disabled = busy || !$("#p-container").value;
+  $$("#p-backups button").forEach((b) => (b.disabled = busy));
   $("#p-container").disabled = busy;
 }
 
 const P_OUTCOME = {
   healthy: ["Databases OK", "ok"], damaged: ["Damage found", "bad"],
-  repaired: ["Repaired", "ok"], failed: ["Failed", "bad"],
+  repaired: ["Repaired", "ok"], restored: ["Restored", "ok"], failed: ["Failed", "bad"],
 };
 
 function pRender() {
@@ -914,9 +915,11 @@ function pRender() {
     parts.push(`<div class="stat ${cls}"><b>${esc(label)}</b><span>${esc(r.mode)} · ${new Date(j.finished * 1000).toLocaleString()}</span></div>`);
   }
   for (const [db, v] of Object.entries(r.checks || {})) {
+    if (r.mode === "restore") continue;   // these are the backup's checks, shown in the log
     const repaired = (r.repaired || []).includes(db);
     parts.push(`<div class="stat ${v === "ok" || repaired ? "ok" : "bad"}"><b>${repaired ? "repaired" : esc(v)}</b><span>${esc(db)}</span></div>`);
   }
+  for (const db of r.restored || []) parts.push(`<div class="stat ok"><b>restored</b><span>${esc(db)} from ${esc(r.restore_from?.id)}</span></div>`);
   if (r.backup_host) parts.push(`<div class="stat"><b>Backup</b><span><code>${esc(r.backup_host)}</code></span></div>`);
   if (r.restarted === false) parts.push(`<div class="stat bad"><b>Plex not restarted</b><span>Start it from the Unraid Docker tab</span></div>`);
   sum.innerHTML = parts.join("");
@@ -934,17 +937,49 @@ async function pPoll(jobId) {
   }
 }
 
-async function pStart(mode) {
+async function pStart(mode, body) {
   const st = $("#p-status");
   setStatus(st, "");
   try {
-    const { job_id } = await api(`/api/plex/${mode}`, { method: "POST" });
+    const { job_id } = await api(`/api/plex/${mode}`, { method: "POST", body });
     pJob = { id: job_id, status: "running", progress: "starting…", result: null };
     pButtons();
     await pPoll(job_id);
   } catch (e) { setStatus(st, e.message, true); }
   pButtons();
 }
+
+let pBackups = [];
+async function pLoadBackups() {
+  const st = $("#p-bstatus"), out = $("#p-backups");
+  setStatus(st, "Looking…");
+  $("#p-bload").disabled = true;
+  try {
+    const r = await api("/api/plex/backups");
+    pBackups = r.backups;
+    setStatus(st, r.backups.length ? `${r.backups.length} backup(s) in ${r.folder}` : `No backups found in ${r.folder}`);
+    out.innerHTML = !r.backups.length ? "" : `<table><thead><tr><th>Made</th><th>By</th><th>Name</th>
+      <th class="num">Size</th><th></th></tr></thead><tbody>${r.backups.map((b, i) => `<tr>
+        <td>${new Date(b.mtime * 1000).toLocaleString()}</td><td>${esc(b.source)}</td><td><code>${esc(b.id)}</code></td>
+        <td class="num">${fmt(b.size)}</td>
+        <td class="num"><button class="danger" data-i="${i}">Restore…</button></td></tr>`).join("")}</tbody></table>`;
+  } catch (e) { setStatus(st, e.message, true); out.innerHTML = ""; }
+  pButtons();
+}
+$("#p-bload").addEventListener("click", pLoadBackups);
+$("#p-backups").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-i]");
+  if (!btn) return;
+  const b = pBackups[+btn.dataset.i], c = esc($("#p-container").value);
+  if (!await confirmDialog("Restore this backup?",
+    `<p>Restore the Plex database from ${b.source === "Plex" ? "Plex's" : "the app's"} backup
+      <b><code>${esc(b.id)}</code></b> (${new Date(b.mtime * 1000).toLocaleString()})?</p>
+     <p><b>${c}</b> will be stopped and the current database backed up first. The backup is only swapped in if it
+      passes the integrity check. Anything added to Plex since then (new media, watch history) is lost; Plex
+      picks up new files on its next library scan.</p>`, "Stop Plex and restore")) return;
+  await pStart("restore", { kind: b.kind, id: b.id });
+  pLoadBackups();
+});
 
 $("#p-container").addEventListener("change", async (e) => {
   try {

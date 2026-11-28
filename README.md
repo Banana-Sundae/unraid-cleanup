@@ -9,7 +9,7 @@ A small web app, protected by a login, for freeing space on an Unraid server and
 | **Large shows/movies** | The biggest shows and movies across all libraries (default over 50 GB), with HD and 4K versions grouped into one expandable row. Each version is matched to the Sonarr or Radarr instance that manages it, 4K instances included | **Only through Sonarr/Radarr**: delete a series or movie, or one season's files (unmonitoring it). Search box to filter by name. When deleting, if the same show/movie is also in another instance (e.g. a synced 4K one), you're offered an optional checkbox to delete it there too. When deleting a 4K version, the copy that stays can be switched from its 4K profile (e.g. Ultra-HD) to a 1080p one: pick the profile per instance in **Settings → Connections**, and confirm or change it in the delete dialog. **Explore** opens any folder in the disk usage browser |
 | **Disk usage** | A built-in browser: scan a folder once, then click through it. Sort by any column, filter by size / % / file count / folders vs files, and search names | Select items (select-all covers only what's shown) and delete them after a confirmation that lists every path and size; anything not going to the trash needs an explicit "permanently deleted" tick |
 
-| **Plex database** | Stops your Plex container, backs up its database, runs an integrity check, and on request repairs it, then starts Plex again. Same steps as [ChuckPa's PlexDBRepair](https://github.com/ChuckPa/PlexDBRepair) | Never deletes. A repaired database only replaces the original after it passes the integrity check, and a backup is always taken first |
+| **Plex database** | Stops your Plex container, backs up its database, runs an integrity check, and on request repairs it or restores an older backup (Plex's own dated ones or the app's), then starts Plex again. Same steps as [ChuckPa's PlexDBRepair](https://github.com/ChuckPa/PlexDBRepair) | Never deletes. A repaired database only replaces the original after it passes the integrity check, and a backup is always taken first |
 
 Nothing is deleted without a confirm dialog. Every deletion is written to `/config/deletions.log`.
 
@@ -148,8 +148,12 @@ How it works:
 
 The SQLite commands run in a temporary container made from your Plex image, using **Plex SQLite** (a stock `sqlite3` can
 damage Plex's database), with only the Plex appdata mounted and no network. Plex is only started again if it was running before.
-Backups are never removed by the app; delete old ones from the Plex appdata folder yourself. To restore one, stop Plex
-and copy the files from the backup folder back into the `Databases` folder.
+4. **Restore a backup** lists the dated copies Plex makes itself (`com.plexapp.plugins.library.db-YYYY-MM-DD`, from its
+   scheduled *Backup database* task) and the app's own backups, all from the `Databases` folder in Plex's appdata. Listing
+   doesn't stop Plex. **Restore…** stops Plex, backs up the current database, checks the chosen backup's integrity, swaps
+   it in only if it's healthy, and starts Plex again. Like PlexDBRepair's restore, anything added since that backup is lost.
+
+Backups are never removed by the app; delete old ones from the Plex appdata folder yourself.
 
 ## Environment variables
 

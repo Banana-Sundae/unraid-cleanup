@@ -281,5 +281,8 @@ table.confirm-list tfoot td { border-top: 1px solid var(--border); }
 /* Plex database log */
 pre.log { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px;
   max-height: 60vh; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; max-width: 1100px; }
+h3.p-section { margin: 28px 0 8px; font-size: 15px; }
+#p-backups table { max-width: 900px; }
+#p-backups td { vertical-align: middle; }
 .stat.ok b { color: var(--ok, #5fbf7a); }
 .stat.bad b { color: var(--danger); }

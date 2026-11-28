@@ -302,3 +302,67 @@ def test_api_check_flow(client, docker):
     assert j["status"] == "done" and j["result"]["outcome"] == "healthy"
     assert jobs.latest("plex").id == jid
     assert "plex: check on plex: healthy" in config.DELETION_LOG.read_text()
+
+
+# ------------------------------------------------------------------ backups and restore
+
+def test_lists_plex_and_app_backups_without_stopping_plex(docker):
+    make_db(docker.dbdir / f"{DB}-2026-11-20", rows=40)
+    make_db(docker.dbdir / f"{BLOBS}-2026-11-20", rows=4)
+    os.utime(docker.dbdir / f"{DB}-2026-11-20", (1, 1))
+    r = plex.list_backups("plex")
+    assert [(b["kind"], b["id"], b["source"]) for b in r["backups"]] == [("plex", "2026-11-20", "Plex")]
+    assert r["backups"][0]["size"] > 0
+    assert r["folder"].startswith("/mnt/user/appdata/plex/") and r["folder"].endswith("/Databases")
+    assert not any(p.endswith(("/stop", "/start")) for _, p in docker.calls if "plex" in p)
+
+    bk = plex.run("plex", "check", FakeJob())["backup"]
+    kinds = [(b["kind"], b["id"]) for b in plex.list_backups("plex")["backups"]]
+    assert kinds == [("app", os.path.basename(bk)), ("plex", "2026-11-20")]   # newest first
+
+
+def test_restore_plex_backup(docker):
+    make_db(docker.dbdir / f"{DB}-2026-11-20", rows=40)
+    make_db(docker.dbdir / f"{BLOBS}-2026-11-20", rows=4)
+    (docker.dbdir / f"{DB}-wal").write_bytes(b"stale wal")   # must not be applied to the restored copy
+    r = plex.run("plex", "restore", FakeJob(), {"kind": "plex", "id": "2026-11-20"})
+    assert r["outcome"] == "restored", r["log"]
+    assert sorted(r["restored"]) == [BLOBS, DB]
+    assert rows(docker.dbdir / DB) == 40 and rows(docker.dbdir / BLOBS) == 4
+    assert not (docker.dbdir / f"{DB}-wal").exists()
+    assert rows(os.path.join(r["backup"], DB)) == 50           # what was there before is kept
+    assert (docker.dbdir / f"{DB}-2026-11-20").exists()         # Plex's backup itself is untouched
+    assert r["restarted"] is True and docker.plex_running
+
+    # and the app's own backup of the pre-restore database can be restored back
+    app_id = os.path.basename(r["backup"])
+    r = plex.run("plex", "restore", FakeJob(), {"kind": "app", "id": app_id})
+    assert r["outcome"] == "restored", r["log"]
+    assert rows(docker.dbdir / DB) == 50
+
+
+def test_damaged_backup_is_not_restored(docker):
+    make_db(docker.dbdir / f"{DB}-2026-11-20", corrupt=True)
+    before = (docker.dbdir / DB).read_bytes()
+    r = plex.run("plex", "restore", FakeJob(), {"kind": "plex", "id": "2026-11-20"})
+    assert r["outcome"] == "failed" and "damaged, so it wasn't restored" in r["log"]
+    assert (docker.dbdir / DB).read_bytes() == before
+    assert docker.plex_running
+
+
+def test_api_restore_only_listed_backups(client, docker):
+    make_db(docker.dbdir / f"{DB}-2026-11-20", rows=40)
+    assert client.put("/api/plex/container", json={"name": "plex"}).status_code == 200
+    b = client.get("/api/plex/backups").json()["backups"]
+    assert [x["id"] for x in b] == ["2026-11-20"]
+    for bad in ({"kind": "plex", "id": "2026-11-21"}, {"kind": "app", "id": "../../etc"},
+                {"kind": "plex", "id": "2026-11-20/../x"}):
+        assert client.post("/api/plex/restore", json=bad).status_code == 404
+    jid = client.post("/api/plex/restore", json={"kind": "plex", "id": "2026-11-20"}).json()["job_id"]
+    for _ in range(200):
+        j = client.get(f"/api/jobs/{jid}").json()
+        if j["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert j["result"]["outcome"] == "restored"
+    assert "restore of plex backup 2026-11-20 on plex: restored" in config.DELETION_LOG.read_text()

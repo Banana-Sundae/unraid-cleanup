@@ -177,6 +177,17 @@
       database and are never deleted by the app.</p>
     <div id="p-summary" class="summary"></div>
     <pre id="p-log" class="log" hidden></pre>
+
+    <h3 class="p-section">Restore a backup</h3>
+    <div class="toolbar">
+      <button id="p-bload">Find backups</button>
+      <span class="status" id="p-bstatus"></span>
+    </div>
+    <p class="hint">Lists the dated copies Plex makes itself (its scheduled "Backup database" task, every three days by default)
+      and the backups this app made, all from the database folder in Plex's appdata. Plex keeps running while they're listed.
+      <b>Restore</b> stops Plex, backs up the current database, checks the backup's integrity and only swaps it in if it's
+      healthy, then starts Plex again. Anything added to Plex since the backup was made is lost.</p>
+    <div id="p-backups"></div>
   </section>
 
   <!-- ============ SETTINGS: LIBRARIES ============ -->

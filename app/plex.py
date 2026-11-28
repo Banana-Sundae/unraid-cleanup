@@ -3,7 +3,9 @@
 The steps follow ChuckPa's PlexDBRepair (https://github.com/ChuckPa/PlexDBRepair):
 stop Plex, back up the database files, run an integrity check with Plex's own
 SQLite build, and for a repair export every table and import it into a fresh
-database, check it, reindex it and swap it in. Plex is started again at the end.
+database, check it, reindex it and swap it in. A restore copies a chosen backup
+(Plex's own dated copies or this app's), checks it and swaps it in only if healthy.
+Plex is started again at the end.
 
 The SQLite commands run in a short-lived helper container made from the Plex
 container's own image (that image ships "Plex SQLite", which understands Plex's
@@ -200,8 +202,25 @@ cd "$DBDIR" || exit 12
 echo "@@DBDIR $DBDIR"
 echo "Database folder: $DBDIR"
 
+# ---- list backups: Plex's own dated copies, and the ones this app made
+if [ "$MODE" = list ]; then
+  for f in "$MAIN_NAME"-????-??-??; do
+    [ -f "$f" ] || continue
+    d=${f#"$MAIN_NAME"-}
+    size=$(stat -c %s "$f")
+    [ -f "$BLOBS_NAME-$d" ] && size=$((size + $(stat -c %s "$BLOBS_NAME-$d")))
+    echo "@@ITEM plex $d $size $(stat -c %Y "$f")"
+  done
+  for dir in unraid-cleanup-backups/*/; do
+    [ -f "$dir$MAIN_NAME" ] || continue
+    echo "@@ITEM app $(basename "$dir") $(du -sb "$dir" | cut -f1) $(stat -c %Y "$dir")"
+  done
+  exit 0
+fi
+
 OWNER=$(stat -c %u:%g "$MAIN_NAME")
 BK="$DBDIR/unraid-cleanup-backups/$STAMP"
+n=2; while [ -e "$BK" ]; do BK="$DBDIR/unraid-cleanup-backups/${STAMP}_$n"; n=$((n + 1)); done   # never overwrite one
 TMPD="$DBDIR/unraid-cleanup-tmp"
 
 # Anything this script creates must end up owned by Plex's user, not root
@@ -222,6 +241,7 @@ for f in "$MAIN_NAME"* "$BLOBS_NAME"*; do
 done
 avail=$(( $(df -Pk . | awk 'NR==2 {print $4}') * 1024 ))
 if [ "$MODE" = repair ]; then need=$((need * 3)); fi
+if [ "$MODE" = restore ]; then need=$((need * 2)); fi
 if [ "$avail" -lt "$need" ]; then
   echo "ERROR: Not enough free space next to the database: need about $((need / 1048576)) MB, have $((avail / 1048576)) MB."
   exit 13
@@ -248,6 +268,45 @@ check() {  # $1 = database file; prints OK or the first problems
   echo "$r" | head -n 20 | sed 's/^/    /'
   return 1
 }
+
+# ---- restore a backup: copy it aside, make sure it's healthy, then swap it in
+if [ "$MODE" = restore ]; then
+  case "$RESTORE_KIND" in
+    plex) src_main="$MAIN_NAME-$RESTORE_ID"; src_blobs="$BLOBS_NAME-$RESTORE_ID" ;;
+    app)  src_main="unraid-cleanup-backups/$RESTORE_ID/$MAIN_NAME"; src_blobs="unraid-cleanup-backups/$RESTORE_ID/$BLOBS_NAME" ;;
+    *)    echo "ERROR: Unknown kind of backup."; exit 30 ;;
+  esac
+  if [ ! -f "$src_main" ]; then echo "ERROR: Backup $src_main not found. Nothing was changed."; exit 30; fi
+  echo
+  echo "Restoring backup $RESTORE_ID"
+  rm -rf "$TMPD"; mkdir -p "$TMPD" || exit 15
+  RDBS="$MAIN_NAME"
+  [ -f "$src_blobs" ] && RDBS="$RDBS $BLOBS_NAME"
+  for db in $RDBS; do
+    if [ "$db" = "$MAIN_NAME" ]; then src="$src_main"; else src="$src_blobs"; fi
+    cp -p "$src" "$TMPD/$db" || { echo "ERROR: Couldn't copy $src. Nothing was changed."; exit 31; }
+    for x in -wal -shm; do [ -f "$src$x" ] && cp -p "$src$x" "$TMPD/$db$x"; done
+  done
+  [ -f "$src_blobs" ] || echo "  This backup has no blobs database; the current one is kept."
+  echo "Checking the backup"
+  for db in $RDBS; do
+    "$SQLITE" "$TMPD/$db" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 && rm -f "$TMPD/$db-wal" "$TMPD/$db-shm"
+    if ! check "$TMPD/$db"; then
+      echo "ERROR: The backup's $db is damaged, so it wasn't restored. Nothing was changed."
+      exit 32
+    fi
+  done
+  echo
+  echo "Swapping in the backup"
+  for db in $RDBS; do
+    rm -f "$db-wal" "$db-shm"
+    mv -f "$TMPD/$db" "$db" || { echo "ERROR: Couldn't replace $db. Your previous copy is in $BK."; exit 33; }
+    [ -f "$TMPD/$db-wal" ] && mv -f "$TMPD/$db-wal" "$db-wal"
+    echo "@@RESTORED $db"
+  done
+  echo "Restore complete."
+  exit 0
+fi
 
 # ---- integrity check
 echo
@@ -307,7 +366,7 @@ exit 0
 
 
 def _parse(output: str) -> dict:
-    res = {"checks": {}, "repaired": [], "backup": None, "db_dir": None}
+    res = {"checks": {}, "repaired": [], "restored": [], "items": [], "backup": None, "db_dir": None}
     for line in output.splitlines():
         parts = line.strip().split(" ", 2)
         tag = parts[0]
@@ -315,6 +374,12 @@ def _parse(output: str) -> dict:
             res["checks"][parts[1]] = parts[2]
         elif tag == "@@REPAIRED" and len(parts) >= 2:
             res["repaired"].append(parts[1])
+        elif tag == "@@RESTORED" and len(parts) >= 2:
+            res["restored"].append(parts[1])
+        elif tag == "@@ITEM":
+            f = line.strip().split()
+            if len(f) == 5 and f[3].isdigit() and f[4].isdigit():
+                res["items"].append({"kind": f[1], "id": f[2], "size": int(f[3]), "mtime": int(f[4])})
         elif tag == "@@BACKUP":
             res["backup"] = line.strip()[len("@@BACKUP "):]
         elif tag == "@@DBDIR":
@@ -328,24 +393,53 @@ def visible_log(output: str) -> str:
 
 # ------------------------------------------------------------------ the job
 
-def run(container: str, mode: str, job) -> dict:
-    """Stop Plex, check (and for mode='repair', repair) the database, start Plex again."""
-    if mode not in ("check", "repair"):
-        raise ValueError("mode must be check or repair")
+def list_backups(container: str) -> dict:
+    """Backups next to the Plex database. Plex keeps running: only the backup files are read."""
+    if not container:
+        raise DockerError("Choose your Plex container first")
+    if not _run_lock.acquire(blocking=False):
+        raise DockerError("A Plex database job is running; try again when it has finished")
+    try:
+        info = inspect(container)
+        mounts = _mounts(info)
+        out = ""
+
+        def on_output(text):
+            nonlocal out
+            out = text
+
+        code = run_helper(info["Image"], mounts, {"MODE": "list"}, SCRIPT, on_output)
+        if code != 0:
+            raise DockerError(visible_log(out).strip().splitlines()[-1] if out.strip() else f"exit code {code}")
+        p = _parse(out)
+        items = sorted(p["items"], key=lambda i: -i["mtime"])
+        for i in items:
+            i["source"] = "Plex" if i["kind"] == "plex" else "This app"
+        return {"backups": items, "folder": host_path(p["db_dir"], mounts) if p["db_dir"] else None}
+    finally:
+        _run_lock.release()
+
+
+def run(container: str, mode: str, job, restore: dict | None = None) -> dict:
+    """Stop Plex; check, repair or restore the database; start Plex again."""
+    if mode not in ("check", "repair", "restore"):
+        raise ValueError("mode must be check, repair or restore")
+    if mode == "restore" and not (restore and restore.get("kind") in ("plex", "app") and restore.get("id")):
+        raise ValueError("restore needs a backup")
     if not container:
         raise DockerError("Choose your Plex container first")
     if not _run_lock.acquire(blocking=False):
         raise DockerError("A Plex database job is already running")
     try:
-        return _run(container, mode, job)
+        return _run(container, mode, job, restore)
     finally:
         _run_lock.release()
 
 
-def _run(container: str, mode: str, job) -> dict:
+def _run(container: str, mode: str, job, restore: dict | None = None) -> dict:
     lines: list[str] = []
     result = {"mode": mode, "container": container, "log": "", "outcome": None,
-              "checks": {}, "repaired": [], "backup": None, "backup_host": None, "restarted": None}
+              "checks": {}, "repaired": [], "restored": [], "restore_from": restore, "backup": None, "backup_host": None, "restarted": None}
     job.result = result
 
     def say(msg: str):
@@ -375,17 +469,21 @@ def _run(container: str, mode: str, job) -> dict:
     head = "\n".join(lines)
     output = ""
     try:
-        job.set_progress("checking the database…" if mode == "check" else "repairing the database…")
+        job.set_progress({"check": "checking the database…", "repair": "repairing the database…",
+                          "restore": "restoring the backup…"}[mode])
 
         def on_output(text):
             nonlocal output
             output = text
             result["log"] = head + "\n" + visible_log(text)
 
-        code = run_helper(info["Image"], mounts,
-                          {"MODE": mode, "STAMP": time.strftime("%Y-%m-%d_%H%M%S")}, SCRIPT, on_output)
+        env = {"MODE": mode, "STAMP": time.strftime("%Y-%m-%d_%H%M%S")}
+        if restore:
+            env.update(RESTORE_KIND=restore["kind"], RESTORE_ID=restore["id"])
+        code = run_helper(info["Image"], mounts, env, SCRIPT, on_output)
         parsed = _parse(output)
-        result.update(checks=parsed["checks"], repaired=parsed["repaired"], backup=parsed["backup"])
+        result.update(checks=parsed["checks"], repaired=parsed["repaired"], restored=parsed["restored"],
+                      backup=parsed["backup"])
         if parsed["backup"]:
             result["backup_host"] = host_path(parsed["backup"], mounts)
         lines[:] = [head, visible_log(output).rstrip()]
@@ -394,6 +492,8 @@ def _run(container: str, mode: str, job) -> dict:
             say(f"\nThe database job stopped with an error (code {code}).")
         elif mode == "repair":
             result["outcome"] = "repaired"
+        elif mode == "restore":
+            result["outcome"] = "restored"
         else:
             result["outcome"] = "healthy" if all(v == "ok" for v in parsed["checks"].values()) else "damaged"
     except Exception as e:

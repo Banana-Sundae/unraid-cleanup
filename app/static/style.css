@@ -277,3 +277,12 @@ table.confirm-list tfoot td { border-top: 1px solid var(--border); }
 /* filled instance badge = item is in that Sonarr/Radarr instance */
 .badge.arr { background: rgba(88, 166, 255, .16); border-color: var(--info); color: #9ccbff; font-weight: 600; }
 .badge.arr.k4 { background: rgba(163, 113, 247, .2); border-color: #a371f7; color: #d2b6ff; }
+
+/* Plex database log */
+pre.log { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px;
+  max-height: 60vh; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; max-width: 1100px; }
+h3.p-section { margin: 28px 0 8px; font-size: 15px; }
+#p-backups table { max-width: 900px; }
+#p-backups td { vertical-align: middle; }
+.stat.ok b { color: var(--ok, #5fbf7a); }
+.stat.bad b { color: var(--danger); }

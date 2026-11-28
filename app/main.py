@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import arr, auth, config, fsops, jobs, scanners, tree
+from . import arr, auth, config, fsops, jobs, plex, scanners, tree
 
 app = FastAPI(title="Unraid Cleanup", docs_url=None, redoc_url=None, openapi_url=None)
 STATIC = Path(__file__).parent / "static"
@@ -417,6 +417,87 @@ def sonarr_delete_season(req: SeasonDeleteReq):
 
 
 # ---------------------------------------------------------------- static UI
+
+# ---------------------------------------------------------------- Plex database
+
+def _docker(fn):
+    try:
+        return fn()
+    except plex.DockerError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.get("/api/plex/containers")
+def plex_containers():
+    return {"containers": _docker(plex.list_containers), "selected": config.load()["plex_container"]}
+
+
+class PlexContainerReq(BaseModel):
+    name: str
+
+
+@app.put("/api/plex/container")
+def plex_set_container(req: PlexContainerReq):
+    name = req.name.strip()
+    if name:
+        _docker(lambda: plex.inspect(name))
+    cfg = config.masked(config.load())
+    cfg["plex_container"] = name
+    config.save(cfg)
+    return {"selected": name}
+
+
+def _plex_container() -> str:
+    container = config.load()["plex_container"]
+    if not container:
+        raise HTTPException(400, "Choose your Plex container first")
+    running = jobs.latest("plex")
+    if running and running.status == "running":
+        raise HTTPException(409, "A Plex database job is already running")
+    return container
+
+
+@app.get("/api/plex/backups")
+def plex_backups():
+    container = _plex_container()
+    return _docker(lambda: plex.list_backups(container))
+
+
+class PlexRestoreReq(BaseModel):
+    kind: str
+    id: str
+
+
+def _start_plex_job(container: str, mode: str, restore: dict | None = None):
+    def work(j):
+        r = plex.run(container, mode, j, restore)
+        what = f"{mode} of {restore['kind']} backup {restore['id']}" if restore else mode
+        fsops.log(f"plex: {what} on {container}: {r['outcome']}"
+                  + (f", backup in {r['backup_host']}" if r.get("backup_host") else ""))
+        return r
+
+    job = jobs.start("plex", {"mode": mode, "container": container, "restore": restore}, work, pass_job=True)
+    return {"job_id": job.id}
+
+
+@app.post("/api/plex/restore")
+def plex_restore(req: PlexRestoreReq):
+    container = _plex_container()
+    # Only a backup that's actually there, by its exact name (this also rules out paths)
+    found = _docker(lambda: plex.list_backups(container))["backups"]
+    if not any(b["kind"] == req.kind and b["id"] == req.id for b in found):
+        raise HTTPException(404, "That backup is no longer there. Reload the list.")
+    return _start_plex_job(container, "restore", {"kind": req.kind, "id": req.id})
+
+
+@app.post("/api/plex/{mode}")
+def plex_run(mode: str):
+    if mode not in ("check", "repair"):
+        raise HTTPException(404, "unknown action")
+    container = _plex_container()
+    _docker(lambda: plex.inspect(container))   # fail fast, before anything is stopped
+    return _start_plex_job(container, mode)
+
 
 @app.get("/")
 def index():

@@ -83,7 +83,7 @@ async function deleteFromJob(job, ids, statusEl, extra = {}) {
 // ---------------------------------------------------------------- routing
 let INFO = {}, SETTINGS = {};
 const PAGE_TITLES = {
-  torrents: "Old torrents", dupes: "Duplicates", large: "Large shows/movies", disk: "Disk usage",
+  torrents: "Old torrents", dupes: "Duplicates", large: "Large shows/movies", disk: "Disk usage", plex: "Plex database",
   "settings/libraries": "Settings › Media libraries", "settings/torrents": "Settings › Torrents",
   "settings/cleanup": "Settings › Cleanup rules", "settings/connections": "Settings › Connections",
   "settings/security": "Settings › Security", "settings/advanced": "Settings › Advanced",
@@ -866,6 +866,144 @@ $("#u-delete").addEventListener("click", async () => {
   duShow(uPath);
 });
 
+// ================================================================= PLEX DATABASE
+let pJob = null;
+
+async function pLoadContainers() {
+  const sel = $("#p-container"), st = $("#p-cstatus");
+  setStatus(st, "");
+  try {
+    const r = await api("/api/plex/containers");
+    sel.innerHTML = `<option value="">Choose…</option>` + r.containers.map((c) =>
+      `<option value="${esc(c.name)}">${esc(c.name)} (${esc(c.image)}, ${esc(c.state)})</option>`).join("");
+    if (r.selected && !r.containers.some((c) => c.name === r.selected)) {
+      sel.insertAdjacentHTML("beforeend", `<option value="${esc(r.selected)}">${esc(r.selected)} (not found)</option>`);
+    }
+    sel.value = r.selected || "";
+  } catch (e) {
+    sel.innerHTML = `<option value="">Docker not available</option>`;
+    setStatus(st, e.message, true);
+  }
+  pButtons();
+}
+
+function pButtons() {
+  const busy = pJob && pJob.status === "running";
+  $("#p-check").disabled = $("#p-repair").disabled = $("#p-bload").disabled = busy || !$("#p-container").value;
+  $$("#p-backups button").forEach((b) => (b.disabled = busy));
+  $("#p-container").disabled = busy;
+}
+
+const P_OUTCOME = {
+  healthy: ["Databases OK", "ok"], damaged: ["Damage found", "bad"],
+  repaired: ["Repaired", "ok"], restored: ["Restored", "ok"], failed: ["Failed", "bad"],
+};
+
+function pRender() {
+  const j = pJob, logEl = $("#p-log"), sum = $("#p-summary");
+  if (!j) { logEl.hidden = true; sum.innerHTML = ""; return; }
+  const r = j.result || {};
+  logEl.hidden = !r.log;
+  const atEnd = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 20;
+  logEl.textContent = r.log || "";
+  if (atEnd) logEl.scrollTop = logEl.scrollHeight;
+  const parts = [];
+  if (j.status === "running") parts.push(`<div class="stat"><b>Running</b><span>${esc(j.progress)}</span></div>`);
+  else if (j.status === "error") parts.push(`<div class="stat bad"><b>Failed</b><span>${esc(j.error)}</span></div>`);
+  else if (r.outcome) {
+    const [label, cls] = P_OUTCOME[r.outcome] || [r.outcome, ""];
+    parts.push(`<div class="stat ${cls}"><b>${esc(label)}</b><span>${esc(r.mode)} · ${new Date(j.finished * 1000).toLocaleString()}</span></div>`);
+  }
+  for (const [db, v] of Object.entries(r.checks || {})) {
+    if (r.mode === "restore") continue;   // these are the backup's checks, shown in the log
+    const repaired = (r.repaired || []).includes(db);
+    parts.push(`<div class="stat ${v === "ok" || repaired ? "ok" : "bad"}"><b>${repaired ? "repaired" : esc(v)}</b><span>${esc(db)}</span></div>`);
+  }
+  for (const db of r.restored || []) parts.push(`<div class="stat ok"><b>restored</b><span>${esc(db)} from ${esc(r.restore_from?.id)}</span></div>`);
+  if (r.backup_host) parts.push(`<div class="stat"><b>Backup</b><span><code>${esc(r.backup_host)}</code></span></div>`);
+  if (r.restarted === false) parts.push(`<div class="stat bad"><b>Plex not restarted</b><span>Start it from the Unraid Docker tab</span></div>`);
+  sum.innerHTML = parts.join("");
+  if (j.status !== "running" && r.outcome === "damaged") {
+    setStatus($("#p-status"), "Damage found. Run Repair to fix it.", true);
+  }
+}
+
+async function pPoll(jobId) {
+  for (;;) {
+    pJob = await api(`/api/jobs/${jobId}`);
+    pRender(); pButtons();
+    if (pJob.status !== "running") return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+async function pStart(mode, body) {
+  const st = $("#p-status");
+  setStatus(st, "");
+  try {
+    const { job_id } = await api(`/api/plex/${mode}`, { method: "POST", body });
+    pJob = { id: job_id, status: "running", progress: "starting…", result: null };
+    pButtons();
+    await pPoll(job_id);
+  } catch (e) { setStatus(st, e.message, true); }
+  pButtons();
+}
+
+let pBackups = [];
+async function pLoadBackups() {
+  const st = $("#p-bstatus"), out = $("#p-backups");
+  setStatus(st, "Looking…");
+  $("#p-bload").disabled = true;
+  try {
+    const r = await api("/api/plex/backups");
+    pBackups = r.backups;
+    setStatus(st, r.backups.length ? `${r.backups.length} backup(s) in ${r.folder}` : `No backups found in ${r.folder}`);
+    out.innerHTML = !r.backups.length ? "" : `<table><thead><tr><th>Made</th><th>By</th><th>Name</th>
+      <th class="num">Size</th><th></th></tr></thead><tbody>${r.backups.map((b, i) => `<tr>
+        <td>${new Date(b.mtime * 1000).toLocaleString()}</td><td>${esc(b.source)}</td><td><code>${esc(b.id)}</code></td>
+        <td class="num">${fmt(b.size)}</td>
+        <td class="num"><button class="danger" data-i="${i}">Restore…</button></td></tr>`).join("")}</tbody></table>`;
+  } catch (e) { setStatus(st, e.message, true); out.innerHTML = ""; }
+  pButtons();
+}
+$("#p-bload").addEventListener("click", pLoadBackups);
+$("#p-backups").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-i]");
+  if (!btn) return;
+  const b = pBackups[+btn.dataset.i], c = esc($("#p-container").value);
+  if (!await confirmDialog("Restore this backup?",
+    `<p>Restore the Plex database from ${b.source === "Plex" ? "Plex's" : "the app's"} backup
+      <b><code>${esc(b.id)}</code></b> (${new Date(b.mtime * 1000).toLocaleString()})?</p>
+     <p><b>${c}</b> will be stopped and the current database backed up first. The backup is only swapped in if it
+      passes the integrity check. Anything added to Plex since then (new media, watch history) is lost; Plex
+      picks up new files on its next library scan.</p>`, "Stop Plex and restore")) return;
+  await pStart("restore", { kind: b.kind, id: b.id });
+  pLoadBackups();
+});
+
+$("#p-container").addEventListener("change", async (e) => {
+  try {
+    await api("/api/plex/container", { method: "PUT", body: { name: e.target.value } });
+    setStatus($("#p-cstatus"), e.target.value ? "Saved ✔" : "");
+  } catch (err) { setStatus($("#p-cstatus"), err.message, true); }
+  pButtons();
+});
+$("#p-refresh").addEventListener("click", pLoadContainers);
+$("#p-check").addEventListener("click", async () => {
+  const c = esc($("#p-container").value);
+  if (await confirmDialog("Check the Plex database?",
+    `<p><b>${c}</b> will be stopped, its database backed up and checked, then started again.
+      Anyone watching will be interrupted.</p>`, "Stop Plex and check", false)) pStart("check");
+});
+$("#p-repair").addEventListener("click", async () => {
+  const c = esc($("#p-container").value);
+  if (await confirmDialog("Repair the Plex database?",
+    `<p><b>${c}</b> will be stopped and its database backed up, checked and rebuilt. The rebuilt copy only replaces
+      the original if it passes the integrity check. Plex is started again afterwards.</p>
+     <p>This can take several minutes on a large library. Anyone watching will be interrupted.</p>`,
+    "Stop Plex and repair")) pStart("repair");
+});
+
 // ================================================================= SETTINGS (shared)
 async function loadSettings() {
   SETTINGS = await api("/api/settings");
@@ -922,6 +1060,9 @@ async function restore() {
   }
   const tj = await api("/api/jobs/latest/tree").catch(() => null);
   if (tj && tj.status === "done") { uJob = tj; $("#du-path").value = tj.result.root; duShow(tj.result.root); }
+  const pj = await api("/api/jobs/latest/plex").catch(() => null);
+  if (pj) { pJob = pj; pRender(); if (pj.status === "running") pPoll(pj.id); }
+  pLoadContainers();
   if (dJob) { $("#d-media").value = dJob.kind; $("#d-cross").checked = !!dJob.params.cross_library; renderDupes(); }
 }
 

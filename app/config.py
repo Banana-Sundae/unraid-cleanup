@@ -41,6 +41,9 @@ DEFAULTS = {
     # Each: {"id", "name", "url", "api_key", "public_url", "is_4k", "path_mappings": [{"local", "remote"}]}
     "sonarr_instances": [],
     "radarr_instances": [],
+
+    # --- Plex database tools ---
+    "plex_container": "",        # Docker container name of Plex Media Server
 }
 
 INSTANCE_KEYS = ("sonarr_instances", "radarr_instances")
@@ -170,6 +173,7 @@ def _normalise(cfg: dict) -> None:
             cfg[key] = out
     for key in ("trash_dir", "disk_usage_path"):
         cfg[key] = _clean_path(cfg[key])
+    cfg["plex_container"] = str(cfg.get("plex_container") or "").strip()
     if isinstance(cfg["video_extensions"], list):
         exts = []
         for e in cfg["video_extensions"]:

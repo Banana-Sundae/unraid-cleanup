@@ -16,6 +16,7 @@
     <a href="#/dupes" data-page="dupes"><span class="ico">⧉</span> Duplicates</a>
     <a href="#/large" data-page="large"><span class="ico">▤</span> Large shows/movies</a>
     <a href="#/disk" data-page="disk"><span class="ico">◔</span> Disk usage</a>
+    <a href="#/plex" data-page="plex"><span class="ico">⛁</span> Plex database</a>
     <a href="#/settings/libraries" data-page="settings" class="group"><span class="ico">⚙</span> Settings</a>
     <div class="subnav">
       <a href="#/settings/libraries" data-page="settings/libraries">Media libraries</a>
@@ -154,6 +155,39 @@
       <button class="danger" id="u-delete">Delete selected…</button>
     </div>
     <div id="u-menu" class="colmenu" hidden></div>
+  </section>
+
+  <!-- ============ PLEX DATABASE ============ -->
+  <section id="page-plex" class="page">
+    <div class="toolbar">
+      <label>Plex container <select id="p-container"><option value="">Loading…</option></select></label>
+      <button id="p-refresh" title="Reload the container list">↻</button>
+      <span class="status" id="p-cstatus"></span>
+    </div>
+    <div class="toolbar">
+      <button class="primary" id="p-check">Check database</button>
+      <button class="danger" id="p-repair">Repair database…</button>
+      <span class="status" id="p-status"></span>
+    </div>
+    <p class="hint"><b>Check</b> stops Plex, backs up its database files, runs an integrity check and starts Plex again.
+      <b>Repair</b> does the same, then rebuilds each database by exporting and re-importing it, checks the new copy,
+      reindexes it and only then swaps it in. It's the same approach as ChuckPa's PlexDBRepair, and the commands run
+      with Plex's own SQLite in a temporary container made from your Plex image. Plex is unavailable while it runs,
+      which can take a few minutes on a large library. Backups go to <code>unraid-cleanup-backups</code> next to the
+      database and are never deleted by the app.</p>
+    <div id="p-summary" class="summary"></div>
+    <pre id="p-log" class="log" hidden></pre>
+
+    <h3 class="p-section">Restore a backup</h3>
+    <div class="toolbar">
+      <button id="p-bload">Find backups</button>
+      <span class="status" id="p-bstatus"></span>
+    </div>
+    <p class="hint">Lists the dated copies Plex makes itself (its scheduled "Backup database" task, every three days by default)
+      and the backups this app made, all from the database folder in Plex's appdata. Plex keeps running while they're listed.
+      <b>Restore</b> stops Plex, backs up the current database, checks the backup's integrity and only swaps it in if it's
+      healthy, then starts Plex again. Anything added to Plex since the backup was made is lost.</p>
+    <div id="p-backups"></div>
   </section>
 
   <!-- ============ SETTINGS: LIBRARIES ============ -->

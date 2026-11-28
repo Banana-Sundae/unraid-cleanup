@@ -1,13 +1,13 @@
 services:
-  unraid-cleanup:
-    image: ghcr.io/banana-sundae/unraid-cleanup:latest
+  unraid-tools:
+    image: ghcr.io/banana-sundae/unraid-tools:latest
     # build: .            # use this instead of `image:` to build from source
-    container_name: unraid-cleanup
+    container_name: unraid-tools
     restart: unless-stopped
     ports:
       - "8080:8080"       # web UI
     volumes:
-      - /mnt/user/appdata/unraid-cleanup:/config
+      - /mnt/user/appdata/unraid-tools:/config
       # The share holding your media and downloads. Change the left side to your share.
       # Inside the app it appears as /data; pick folders under it in Settings.
       - /mnt/user/YOUR_SHARE:/data

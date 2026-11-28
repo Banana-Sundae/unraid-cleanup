@@ -26,6 +26,8 @@ log = logging.getLogger("plex")
 
 DOCKER_SOCK = os.environ.get("DOCKER_SOCK", "/var/run/docker.sock")
 PLEX_SQLITE = "/usr/lib/plexmediaserver/Plex SQLite"
+# The label and the unraid-cleanup-backups/-tmp folder names below are from the app's old
+# name. They stay as they are so existing backups and leftover helpers are still found.
 HELPER_LABEL = "unraid-cleanup.plexdb-helper"
 STOP_TIMEOUT = 90          # seconds Plex gets to shut down cleanly
 HELPER_TIMEOUT = 6 * 3600  # a huge library can take a long time to dump and import
@@ -142,7 +144,7 @@ def host_path(path: str, mounts: list[dict]) -> str:
 
 def run_helper(image: str, mounts: list[dict], env: dict, script: str, on_output) -> int:
     """Run `script` in a throwaway container from `image`. Streams output; returns its exit code."""
-    name = f"unraid-cleanup-plexdb-{uuid.uuid4().hex[:8]}"
+    name = f"unraid-tools-plexdb-{uuid.uuid4().hex[:8]}"
     body = {
         "Image": image,
         "Entrypoint": ["/bin/sh", "-c"],

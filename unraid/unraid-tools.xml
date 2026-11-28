@@ -1,19 +1,19 @@
 <?xml version="1.0"?>
 <Container version="2">
-  <Name>unraid-cleanup</Name>
-  <Repository>ghcr.io/banana-sundae/unraid-cleanup:latest</Repository>
-  <Registry>https://github.com/Banana-Sundae/unraid-cleanup/pkgs/container/unraid-cleanup</Registry>
+  <Name>unraid-tools</Name>
+  <Repository>ghcr.io/banana-sundae/unraid-tools:latest</Repository>
+  <Registry>https://github.com/Banana-Sundae/unraid-tools/pkgs/container/unraid-tools</Registry>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/Banana-Sundae/unraid-cleanup/issues</Support>
-  <Project>https://github.com/Banana-Sundae/unraid-cleanup</Project>
+  <Support>https://github.com/Banana-Sundae/unraid-tools/issues</Support>
+  <Project>https://github.com/Banana-Sundae/unraid-tools</Project>
   <Overview>Clean old torrents, find duplicate TV/movie files, review large shows/movies and delete them through Sonarr/Radarr, browse disk usage, and check or repair the Plex database, and check server health, app databases, the cache and the mover, with alerts, all in the browser. Login is created on first start.</Overview>
   <Category>Tools: MediaApp:Other</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
-  <Icon>https://raw.githubusercontent.com/Banana-Sundae/unraid-cleanup/main/unraid/icon.png</Icon>
+  <Icon>https://raw.githubusercontent.com/Banana-Sundae/unraid-tools/main/unraid/icon.png</Icon>
   <Config Name="Web UI port" Target="8080" Default="8080" Mode="tcp" Description="Web interface" Type="Port" Display="always" Required="true" Mask="false">8080</Config>
-  <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/unraid-cleanup" Mode="rw" Description="Settings, hashed login and deletion log" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/unraid-cleanup</Config>
+  <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/unraid-tools" Mode="rw" Description="Settings, hashed login and deletion log" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/unraid-tools</Config>
   <Config Name="Data share" Target="/data" Default="" Mode="rw" Description="The share holding your media and downloads (e.g. /mnt/user/media). It appears as /data inside the app; choose library and torrent folders under it in Settings." Type="Path" Display="always" Required="true" Mask="false"></Config>
   <Config Name="Docker socket" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="rw" Description="Only needed for the Plex database tab, which stops and starts Plex. Gives the app control over all containers; leave empty to turn the tab off." Type="Path" Display="always" Required="false" Mask="false">/var/run/docker.sock</Config>
   <Config Name="Unraid /mnt" Target="/host/mnt" Default="/mnt" Mode="ro,slave" Description="Optional, read-only. For Server health, App databases and Cache and mover: pool usage, the folders on each pool and the SQLite databases in appdata. Leave empty to turn those off." Type="Path" Display="always" Required="false" Mask="false">/mnt</Config>

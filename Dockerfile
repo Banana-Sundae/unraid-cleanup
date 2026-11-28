@@ -1,6 +1,6 @@
 FROM python:3.12-alpine
 
-LABEL org.opencontainers.image.title="unraid-cleanup" \
+LABEL org.opencontainers.image.title="unraid-tools" \
       org.opencontainers.image.description="Web UI to clean old torrents, duplicate videos and large shows/movies (via Sonarr/Radarr), with a disk usage browser and Plex database check/repair"
 
 RUN apk add --no-cache tini

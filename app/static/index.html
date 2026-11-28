@@ -264,7 +264,10 @@
       <h3>App databases</h3>
       <div class="field">
         <label for="f-appdata">Appdata folder</label>
-        <input type="text" id="f-appdata" data-bind="appdata_path" placeholder="/host/mnt/user/appdata">
+        <div class="with-button">
+          <input type="text" id="f-appdata" data-bind="appdata_path" placeholder="/host/mnt/user/appdata">
+          <button class="browse" data-target="f-appdata" data-root="host" data-start="appdata">Browse…</button>
+        </div>
         <small>As this container sees it. Leave empty for the default. Needs the <b>Unraid /mnt</b> mount (or an
           appdata mount) in the container template; read-only is enough.</small>
       </div>

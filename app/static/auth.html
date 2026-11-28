@@ -8,6 +8,9 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body class="auth-body">
+  <!-- The form must not be a direct child of <body>: Proton Pass treats a body-level form that holds
+       most of the page as a whole-page wrapper and ignores it. -->
+  <main class="auth-main">
   <form class="auth-card" id="form" method="post" action="/api/auth/login" autocomplete="on">
     <h1>Unraid Tools</h1>
     <p class="muted" id="intro"></p>
@@ -24,6 +27,7 @@
     <button class="primary" type="submit" id="submit">Sign in</button>
     <p class="muted small" id="footnote"></p>
   </form>
+  </main>
   <script src="/static/auth.js"></script>
 </body>
 </html>

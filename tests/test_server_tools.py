@@ -377,3 +377,18 @@ def test_new_pages_need_login(host):
     anon = TestClient(app, follow_redirects=False)
     for path in ("/api/server/health", "/api/alerts", "/api/server/pools"):
         assert anon.get(path).status_code == 401
+
+
+def test_folder_picker_host_root(client, host):
+    r = client.get("/api/fs/dirs", params={"root": "host", "path": str(host["mnt"] / "user")}).json()
+    assert r["root"] == os.path.realpath(host["mnt"]) and r["dirs"] == ["appdata"]
+    # never outside the host root
+    r = client.get("/api/fs/dirs", params={"root": "host", "path": "/etc"}).json()
+    assert r["path"] == os.path.realpath(host["mnt"])
+    r = client.get("/api/fs/dirs", params={"root": "host", "path": str(host["mnt"] / ".." / "emhttp")}).json()
+    assert r["path"] == os.path.realpath(host["mnt"])
+
+
+def test_folder_picker_host_root_missing(client, host, monkeypatch):
+    monkeypatch.setenv("HOST_MNT", str(host["mnt"] / "nope"))
+    assert client.get("/api/fs/dirs", params={"root": "host"}).status_code == 404

@@ -184,11 +184,17 @@ BROWSE_ROOT = os.path.realpath(os.environ.get("BROWSE_ROOT") or DATA_ROOT)
 
 
 @app.get("/api/fs/dirs")
-def list_dirs(path: str = ""):
-    """Folder picker: subfolders of `path`, never outside BROWSE_ROOT."""
-    target = os.path.realpath(path or BROWSE_ROOT)
-    if not (target == BROWSE_ROOT or target.startswith(BROWSE_ROOT.rstrip("/") + "/")):
-        target = BROWSE_ROOT
+def list_dirs(path: str = "", root: str = "data"):
+    """Folder picker: subfolders of `path`, never outside its root.
+
+    root=data (default) is BROWSE_ROOT; root=host is Unraid's /mnt as mounted read-only
+    for the server tools (used to pick the appdata folder)."""
+    base = os.path.realpath(hostinfo.mnt_dir()) if root == "host" else BROWSE_ROOT
+    if root == "host" and not os.path.isdir(base):
+        raise HTTPException(404, "Unraid's /mnt isn't mounted (add the Unraid /mnt path to the container)")
+    target = os.path.realpath(path or base)
+    if not (target == base or target.startswith(base.rstrip("/") + "/")):
+        target = base
     if not os.path.isdir(target):
         raise HTTPException(404, f"Folder not found: {target}")
     try:
@@ -196,8 +202,8 @@ def list_dirs(path: str = ""):
                         if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")), key=str.lower)
     except PermissionError:
         raise HTTPException(403, f"No permission to read {target}")
-    return {"path": target, "root": BROWSE_ROOT,
-            "parent": None if target == BROWSE_ROOT else os.path.dirname(target),
+    return {"path": target, "root": base,
+            "parent": None if target == base else os.path.dirname(target),
             "dirs": names[:2000]}
 
 

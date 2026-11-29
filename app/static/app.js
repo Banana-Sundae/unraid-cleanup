@@ -122,6 +122,21 @@ function route() {
 }
 window.addEventListener("hashchange", route);
 
+// Mobile: the sidebar is a drawer opened by the hamburger button in the page bar.
+function setNav(open) {
+  document.body.classList.toggle("nav-open", open);
+  $("#nav-backdrop").hidden = !open;
+  $("#nav-toggle").setAttribute("aria-expanded", String(open));
+  $("#nav-toggle").setAttribute("aria-label", open ? "Close menu" : "Open menu");
+}
+$("#nav-toggle").addEventListener("click", () => setNav(!document.body.classList.contains("nav-open")));
+$("#nav-backdrop").addEventListener("click", () => setNav(false));
+$("#sidebar nav").addEventListener("click", (e) => { if (e.target.closest("a")) setNav(false); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && document.body.classList.contains("nav-open")) setNav(false);
+});
+matchMedia("(min-width: 801px)").addEventListener("change", (e) => { if (e.matches) setNav(false); });
+
 // ================================================================= TORRENTS
 let tJob = null;
 const T_OFF_KEY = "uc.torrentFoldersOff";
